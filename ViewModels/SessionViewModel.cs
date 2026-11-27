@@ -13,17 +13,36 @@ public partial class SessionViewModel : ObservableObject
     [ObservableProperty]
     private string _title;
 
+    /// <summary>
+    /// True while the session is producing output (cleared by the idle timer ~500 ms
+    /// after output stops). This is <b>activity</b>, not selection — the selected row
+    /// is <c>MainViewModel.SelectedRow</c>.
+    /// </summary>
     [ObservableProperty]
     private bool _isActive;
+
+    /// <summary>
+    /// Group membership, or null when the session sits loose in the sidebar.
+    /// Changing this is the <i>only</i> step needed to move a session between groups:
+    /// <c>MainViewModel.Sessions</c> stays untouched, so the ConPTY terminal is never
+    /// detached and the shell keeps running.
+    /// </summary>
+    [ObservableProperty]
+    private Guid? _groupId;
 
     public Guid   Id    { get; }
     public string Shell { get; }
 
+    /// <summary>Startup directory from the persisted model, if any. Not yet applied to the PTY.</summary>
+    public string? WorkingDirectory { get; }
+
     public SessionViewModel(Session model)
     {
-        Id     = model.Id;
-        Shell  = model.Shell;
-        _title = model.Title;
+        Id               = model.Id;
+        Shell            = model.Shell;
+        WorkingDirectory = model.WorkingDirectory;
+        _title           = model.Title;
+        _groupId         = model.GroupId;
     }
 
     /// <summary>
@@ -72,5 +91,12 @@ public partial class SessionViewModel : ObservableObject
     }
 
     /// <summary>Snapshot back to a persisted model.</summary>
-    public Session ToModel() => new() { Id = Id, Shell = Shell, Title = Title };
+    public Session ToModel() => new()
+    {
+        Id               = Id,
+        Shell            = Shell,
+        Title            = Title,
+        WorkingDirectory = WorkingDirectory,
+        GroupId          = GroupId,
+    };
 }

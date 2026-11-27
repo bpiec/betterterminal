@@ -1,4 +1,6 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using BetterTerminal.Models;
 using BetterTerminal.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -7,39 +9,95 @@ using CommunityToolkit.Mvvm.Input;
 namespace BetterTerminal.ViewModels;
 
 /// <summary>
-/// Root view-model: owns the session list and the currently-active session.
-/// The view drives selection via the two-way SelectedItem binding on the
-/// sidebar ListBox; this VM is the single source of truth for ActiveSession.
+/// Root view-model: owns the flat session list, the group list, and the flattened
+/// sidebar row list derived from both.
+///
+/// <para><b>Sessions stays flat and complete.</b> It is the single collection the view
+/// watches to create and destroy ConPTY terminals, so grouping must never add or remove
+/// anything from it — moving a session between groups is only a
+/// <see cref="SessionViewModel.GroupId"/> change, which keeps the shell alive.</para>
+///
+/// <para><b>Selection can be a session or a group.</b> <see cref="SelectedRow"/> is the
+/// authority; <see cref="ActiveSession"/> is it narrowed to a session, and is null while a
+/// group header is selected — which is what makes the terminal area go empty.</para>
 /// </summary>
 public partial class MainViewModel : ObservableObject
 {
-    // Bound to ListBox.SelectedItem (TwoWay) so clicking a row updates this.
+    /// <summary>
+    /// The session whose terminal is shown, or null when a group header is selected
+    /// (or nothing is). Derived from <see cref="SelectedRow"/>.
+    /// </summary>
     [ObservableProperty]
     private SessionViewModel? _activeSession;
 
+    /// <summary>
+    /// The selected sidebar row — a <see cref="SessionViewModel"/> or a
+    /// <see cref="SessionGroupViewModel"/>. Bound to <c>ListBox.SelectedItem</c>.
+    /// </summary>
+    [ObservableProperty]
+    private object? _selectedRow;
+
+    /// <summary>Every live session, in sidebar order within its group. Drives terminal lifecycle.</summary>
     public ObservableCollection<SessionViewModel> Sessions { get; } = new();
 
-    /// <summary>
-    /// The view subscribes to this and shows its rename dialog,
-    /// then writes the new title back to the session.
-    /// </summary>
+    /// <summary>Groups in sidebar order. Order here is the only source of group ordering.</summary>
+    public ObservableCollection<SessionGroupViewModel> Groups { get; } = new();
+
+    /// <summary>What the sidebar renders: headers and sessions flattened by <see cref="SidebarLayout"/>.</summary>
+    public ObservableCollection<object> SidebarRows { get; } = new();
+
+    /// <summary>The view shows its rename dialog and writes the new title back.</summary>
     public event Action<SessionViewModel>? RenameRequested;
 
-    public MainViewModel() => AddSession();
+    /// <summary>The view shows its rename dialog for a group header.</summary>
+    public event Action<SessionGroupViewModel>? GroupRenameRequested;
 
-    // ── Commands ────────────────────────────────────────────────────────
+    /// <summary>
+    /// Closing a non-empty group destroys shells, so the view must confirm first and then
+    /// call <see cref="CloseGroupConfirmed"/>. Empty groups close without asking.
+    /// </summary>
+    public event Action<SessionGroupViewModel>? GroupCloseRequested;
+
+    public MainViewModel()
+    {
+        Sessions.CollectionChanged += OnSessionsCollectionChanged;
+        Groups.CollectionChanged   += OnGroupsCollectionChanged;
+        AddSession();
+    }
+
+    // ── Session commands ────────────────────────────────────────────────
 
     [RelayCommand]
     private void AddSession()
     {
+        var group = TargetGroupForNewSession();
+
+        // A collapsed target would swallow the new row, leaving "+" with no visible
+        // result, so open the group first.
+        if (group is not null)
+            group.IsExpanded = true;
+
         var vm = new SessionViewModel(new Session
         {
-            Title = $"Terminal {Sessions.Count + 1}",
-            Shell = ShellLocator.Resolve(),
+            Title   = $"Terminal {Sessions.Count + 1}",
+            Shell   = ShellLocator.Resolve(),
+            GroupId = group?.Id,
         });
         Sessions.Add(vm);
-        ActiveSession = vm;
+        SelectedRow = vm;
     }
+
+    /// <summary>
+    /// Where "+" puts a new session: the group whose header is selected, or the group of
+    /// the selected session. A loose session, no selection, or a session with a stale
+    /// group id all mean ungrouped.
+    /// </summary>
+    private SessionGroupViewModel? TargetGroupForNewSession() => SelectedRow switch
+    {
+        SessionGroupViewModel group when Groups.Contains(group) => group,
+        SessionViewModel session                               => GroupOf(session),
+        _                                                      => null,
+    };
 
     [RelayCommand]
     private void CloseSession(SessionViewModel? session)
@@ -47,17 +105,25 @@ public partial class MainViewModel : ObservableObject
         if (session is null) return;
 
         int idx = Sessions.IndexOf(session);
-        Sessions.Remove(session);
+        if (idx < 0) return;
+
+        // Only take over the selection if this session was the one on screen. Closing a
+        // background session from the context menu must not move the selection — in
+        // particular not when a group header is selected and ActiveSession is already null.
+        bool wasShown = ReferenceEquals(ActiveSession, session);
+
+        Sessions.Remove(session);   // rebuilds rows; selection falls back if it pointed here
+
+        if (!wasShown) return;
 
         if (Sessions.Count == 0)
         {
-            ActiveSession = null;
+            SelectedRow = null;
+            return;
         }
-        else if (ActiveSession == session)
-        {
-            // Move to the session that now occupies the same slot, or the last one.
-            ActiveSession = Sessions[Math.Clamp(idx, 0, Sessions.Count - 1)];
-        }
+
+        // The session that now occupies the same slot, or the last one.
+        SelectSession(Sessions[Math.Clamp(idx, 0, Sessions.Count - 1)]);
     }
 
     [RelayCommand]
@@ -65,5 +131,244 @@ public partial class MainViewModel : ObservableObject
     {
         if (session is not null)
             RenameRequested?.Invoke(session);
+    }
+
+    // ── Group commands ──────────────────────────────────────────────────
+
+    /// <summary>Creates an empty group at the end of the list (sidebar button).</summary>
+    [RelayCommand]
+    private void CreateGroup() => AddGroup();
+
+    /// <summary>Creates a group containing just <paramref name="session"/> (context menu).</summary>
+    [RelayCommand]
+    private void CreateGroupFromSession(SessionViewModel? session)
+    {
+        if (session is null || !Sessions.Contains(session)) return;
+
+        var group = AddGroup();
+        session.GroupId = group.Id;
+    }
+
+    [RelayCommand]
+    private void ToggleGroup(SessionGroupViewModel? group)
+    {
+        if (group is not null)
+            group.IsExpanded = !group.IsExpanded;
+    }
+
+    [RelayCommand]
+    private void RequestGroupRename(SessionGroupViewModel? group)
+    {
+        if (group is not null)
+            GroupRenameRequested?.Invoke(group);
+    }
+
+    /// <summary>
+    /// Asks the view to confirm, because closing a group kills every shell inside it.
+    /// An empty group has nothing to lose, so it closes straight away.
+    /// </summary>
+    [RelayCommand]
+    private void RequestCloseGroup(SessionGroupViewModel? group)
+    {
+        if (group is null || !Groups.Contains(group)) return;
+
+        if (SessionsIn(group).Count == 0)
+            CloseGroupConfirmed(group);
+        else
+            GroupCloseRequested?.Invoke(group);
+    }
+
+    /// <summary>Closes every session in the group, then the group itself. Called after the view confirms.</summary>
+    public void CloseGroupConfirmed(SessionGroupViewModel? group)
+    {
+        if (group is null || !Groups.Contains(group)) return;
+
+        foreach (var session in SessionsIn(group))
+            CloseSession(session);
+
+        Groups.Remove(group);
+    }
+
+    /// <summary>
+    /// Moves a session into <paramref name="group"/>, or out of any group when it is null.
+    /// Deliberately not a command: drag-and-drop and the context menu both need two
+    /// arguments, and nothing is removed from <see cref="Sessions"/>, so the terminal survives.
+    /// </summary>
+    public void MoveSessionToGroup(SessionViewModel? session, SessionGroupViewModel? group)
+    {
+        if (session is null || !Sessions.Contains(session)) return;
+        if (group is not null && !Groups.Contains(group)) return;
+
+        session.GroupId = group?.Id;
+    }
+
+    /// <summary>Takes a session out of its group, leaving it loose in the sidebar.</summary>
+    public void UngroupSession(SessionViewModel? session) => MoveSessionToGroup(session, null);
+
+    /// <summary>Sessions belonging to <paramref name="group"/>, in sidebar order.</summary>
+    public List<SessionViewModel> SessionsIn(SessionGroupViewModel group)
+        => Sessions.Where(s => s.GroupId == group.Id).ToList();
+
+    private SessionGroupViewModel AddGroup()
+    {
+        var group = new SessionGroupViewModel(new SessionGroup
+        {
+            Title = $"Group {Groups.Count + 1}",
+        });
+        Groups.Add(group);
+        return group;
+    }
+
+    // ── Row projection ──────────────────────────────────────────────────
+
+    private void RebuildRows()
+    {
+        var previous = SelectedRow;
+
+        SidebarRows.Clear();
+        foreach (var row in SidebarLayout.BuildRows(Sessions, Groups))
+            SidebarRows.Add(row);
+
+        RestoreSelection(previous);
+    }
+
+    /// <summary>
+    /// Keeps the selection on a row that still exists. The interesting case is a selected
+    /// session whose group was just collapsed: selection moves to that group's header, so
+    /// the sidebar keeps a sensible highlight while the terminal area empties out.
+    /// </summary>
+    private void RestoreSelection(object? previous)
+    {
+        if (previous is not null && SidebarRows.Contains(previous))
+        {
+            SelectedRow = previous;
+            return;
+        }
+
+        if (previous is SessionViewModel session &&
+            Sessions.Contains(session) &&
+            GroupOf(session) is { } group)
+        {
+            SelectedRow = group;
+            return;
+        }
+
+        SelectedRow = null;
+    }
+
+    private void RefreshGroupStats()
+    {
+        foreach (var group in Groups)
+        {
+            int  count    = 0;
+            bool activity = false;
+
+            foreach (var session in Sessions)
+            {
+                if (session.GroupId != group.Id) continue;
+                count++;
+                activity |= session.IsActive;
+            }
+
+            group.SessionCount = count;
+            group.HasActivity  = activity;
+        }
+    }
+
+    private SessionGroupViewModel? GroupOf(SessionViewModel session)
+        => session.GroupId is { } id ? Groups.FirstOrDefault(g => g.Id == id) : null;
+
+    // ── Change tracking ─────────────────────────────────────────────────
+
+    private void OnSessionsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.OldItems is not null)
+            foreach (SessionViewModel session in e.OldItems)
+                session.PropertyChanged -= OnSessionPropertyChanged;
+
+        if (e.NewItems is not null)
+            foreach (SessionViewModel session in e.NewItems)
+                session.PropertyChanged += OnSessionPropertyChanged;
+
+        RebuildRows();
+        RefreshGroupStats();
+    }
+
+    private void OnGroupsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.OldItems is not null)
+            foreach (SessionGroupViewModel group in e.OldItems)
+                group.PropertyChanged -= OnGroupPropertyChanged;
+
+        if (e.NewItems is not null)
+            foreach (SessionGroupViewModel group in e.NewItems)
+                group.PropertyChanged += OnGroupPropertyChanged;
+
+        RebuildRows();
+        RefreshGroupStats();
+    }
+
+    private void OnSessionPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        switch (e.PropertyName)
+        {
+            case nameof(SessionViewModel.GroupId):
+                RebuildRows();
+                RefreshGroupStats();
+                break;
+
+            case nameof(SessionViewModel.IsActive):
+                RefreshGroupStats();
+                break;
+        }
+    }
+
+    private void OnGroupPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(SessionGroupViewModel.IsExpanded))
+            RebuildRows();
+    }
+
+    // ── Selection plumbing ──────────────────────────────────────────────
+
+    partial void OnSelectedRowChanged(object? value)
+        => ActiveSession = value as SessionViewModel;
+
+    partial void OnActiveSessionChanged(SessionViewModel? value)
+    {
+        // Null means "no terminal showing", which is also the state while a group header
+        // is selected — so don't clear the selection here, or picking a group would
+        // immediately deselect it.
+        if (value is null || ReferenceEquals(SelectedRow, value)) return;
+
+        SelectSession(value);
+    }
+
+    /// <summary>
+    /// Selects the row that represents <paramref name="session"/>: the session itself when
+    /// it is drawn, otherwise its group header — a session inside a collapsed group has no
+    /// row of its own, so selecting it directly would leave the ListBox with a selection
+    /// it cannot show.
+    /// </summary>
+    private void SelectSession(SessionViewModel session)
+    {
+        if (SidebarRows.Contains(session))
+        {
+            SelectedRow = session;
+            return;
+        }
+
+        if (GroupOf(session) is { } group)
+        {
+            // Assigning the header normally clears ActiveSession through
+            // OnSelectedRowChanged, but that assignment is a no-op when the header is
+            // already selected — so clear it explicitly, or the hidden session's terminal
+            // would stay on screen while the sidebar highlights the group.
+            SelectedRow   = group;
+            ActiveSession = null;
+            return;
+        }
+
+        SelectedRow = session;
     }
 }
