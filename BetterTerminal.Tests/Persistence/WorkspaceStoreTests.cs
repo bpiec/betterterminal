@@ -1,0 +1,206 @@
+using System.IO;
+using BetterTerminal.Models;
+using BetterTerminal.Persistence;
+using Xunit;
+
+namespace BetterTerminal.Tests.Persistence;
+
+/// <summary>
+/// File-level behaviour. Every test works in its own temp directory, so nothing touches the
+/// real %APPDATA% workspace.
+/// </summary>
+public class WorkspaceStoreTests : IDisposable
+{
+    private readonly string _dir;
+    private readonly string _path;
+
+    public WorkspaceStoreTests()
+    {
+        _dir  = Path.Combine(Path.GetTempPath(), "bt-store-" + Guid.NewGuid());
+        _path = Path.Combine(_dir, "workspace.json");
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_dir)) Directory.Delete(_dir, recursive: true);
+    }
+
+    private static WorkspaceState StateWith(params Session[] sessions)
+        => new() { Sessions = sessions.ToList() };
+
+    // ── Round trip ──────────────────────────────────────────────────────
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsEveryField()
+    {
+        var id = Guid.NewGuid();
+        var state = new WorkspaceState
+        {
+            Sessions = new List<Session>
+            {
+                new() { Id = id, Title = "deploy", Shell = @"C:\pwsh.exe",
+                        WorkingDirectory = @"C:\work", HasCustomTitle = true },
+            },
+            ActiveSessionId = id,
+        };
+
+        WorkspaceStore.Save(_path, state);
+        var loaded = WorkspaceStore.Load(_path);
+
+        var session = Assert.Single(loaded.Sessions);
+        Assert.Equal(id, session.Id);
+        Assert.Equal("deploy", session.Title);
+        Assert.Equal(@"C:\pwsh.exe", session.Shell);
+        Assert.Equal(@"C:\work", session.WorkingDirectory);
+        Assert.True(session.HasCustomTitle);
+        Assert.Equal(id, loaded.ActiveSessionId);
+    }
+
+    [Fact]
+    public void SaveCreatesTheDirectory()
+    {
+        WorkspaceStore.Save(_path, new WorkspaceState());
+
+        Assert.True(File.Exists(_path));
+    }
+
+    [Fact]
+    public void SaveWritesTheCurrentVersion()
+    {
+        WorkspaceStore.Save(_path, new WorkspaceState());
+
+        Assert.Contains("\"version\": 1", File.ReadAllText(_path));
+    }
+
+    [Fact]
+    public void SaveWritesOnlyRealFields()
+    {
+        // IsEmpty is a computed helper; writing it would put a meaningless field in the file.
+        WorkspaceStore.Save(_path, StateWith(new Session { Title = "t" }));
+
+        Assert.DoesNotContain("isEmpty", File.ReadAllText(_path), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SaveLeavesNoTempFileBehind()
+    {
+        WorkspaceStore.Save(_path, new WorkspaceState());
+
+        Assert.False(File.Exists(_path + ".tmp"));
+    }
+
+    [Fact]
+    public void SaveOverwritesAnExistingFile()
+    {
+        WorkspaceStore.Save(_path, StateWith(new Session { Title = "first" }));
+        WorkspaceStore.Save(_path, StateWith(new Session { Title = "second" }));
+
+        var loaded = WorkspaceStore.Load(_path);
+
+        Assert.Equal("second", Assert.Single(loaded.Sessions).Title);
+    }
+
+    [Fact]
+    public void SessionOrderIsPreserved()
+    {
+        WorkspaceStore.Save(_path, StateWith(
+            new Session { Title = "one" }, new Session { Title = "two" }, new Session { Title = "three" }));
+
+        var loaded = WorkspaceStore.Load(_path);
+
+        Assert.Equal(new[] { "one", "two", "three" }, loaded.Sessions.Select(s => s.Title));
+    }
+
+    // ── Degraded cases: never block startup ─────────────────────────────
+
+    [Fact]
+    public void MissingFile_LoadsEmptyState()
+    {
+        var loaded = WorkspaceStore.Load(_path);
+
+        Assert.True(loaded.IsEmpty);
+        Assert.Empty(loaded.Sessions);
+    }
+
+    [Fact]
+    public void CorruptFile_LoadsEmptyStateInsteadOfThrowing()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(_path, "{ this is not json");
+
+        var loaded = WorkspaceStore.Load(_path);
+
+        Assert.True(loaded.IsEmpty);
+    }
+
+    [Fact]
+    public void CorruptFile_IsKeptAsideForRecovery()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(_path, "{ broken");
+
+        WorkspaceStore.Load(_path);
+
+        Assert.True(File.Exists(_path + ".bad"));
+        Assert.Contains("broken", File.ReadAllText(_path + ".bad"));
+    }
+
+    [Fact]
+    public void EmptyJsonObject_LoadsEmptyState()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(_path, "{}");
+
+        var loaded = WorkspaceStore.Load(_path);
+
+        Assert.True(loaded.IsEmpty);
+        Assert.NotNull(loaded.Sessions);
+    }
+
+    [Fact]
+    public void JsonNullLiteral_LoadsEmptyState()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(_path, "null");
+
+        Assert.True(WorkspaceStore.Load(_path).IsEmpty);
+    }
+
+    // ── Forward compatibility ───────────────────────────────────────────
+
+    [Fact]
+    public void UnknownMembersAreIgnored_SoNewerFilesStillLoad()
+    {
+        // What a later build with, say, groups would write.
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(_path, """
+            {
+              "version": 1,
+              "sessions": [ { "title": "t", "shell": "cmd.exe", "groupId": "x", "colour": "red" } ],
+              "groups": [ { "title": "Work" } ]
+            }
+            """);
+
+        var loaded = WorkspaceStore.Load(_path);
+
+        Assert.Equal("t", Assert.Single(loaded.Sessions).Title);
+    }
+
+    [Fact]
+    public void PropertyNamesAreCaseInsensitive()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(_path, """{ "Version": 1, "Sessions": [ { "Title": "T" } ] }""");
+
+        Assert.Equal("T", Assert.Single(WorkspaceStore.Load(_path).Sessions).Title);
+    }
+
+    [Fact]
+    public void DefaultPathSitsUnderAppData()
+    {
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+
+        Assert.StartsWith(appData, WorkspaceStore.DefaultPath);
+        Assert.EndsWith("workspace.json", WorkspaceStore.DefaultPath);
+    }
+}

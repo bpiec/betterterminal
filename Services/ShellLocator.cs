@@ -8,6 +8,26 @@ namespace BetterTerminal.Services;
 /// </summary>
 public static class ShellLocator
 {
+    /// <summary>
+    /// Keeps <paramref name="preferred"/> — a shell path restored from a saved session — when
+    /// it is still usable, and otherwise falls back to <see cref="Resolve"/>. A stored path can
+    /// go stale: the workspace file lives in roaming AppData and may arrive on a machine where
+    /// that shell is not installed, or PowerShell may simply have been removed. Without this
+    /// the session comes back as a dead terminal with no process in it.
+    ///
+    /// A bare name such as <c>cmd.exe</c> is left alone: the OS resolves it through PATH, and
+    /// replacing it would silently turn a cmd session into a PowerShell one.
+    /// </summary>
+    public static string ResolveOrFallback(string? preferred)
+    {
+        if (string.IsNullOrWhiteSpace(preferred)) return Resolve();
+
+        bool hasDirectory = !string.IsNullOrEmpty(Path.GetDirectoryName(preferred));
+        if (!hasDirectory) return preferred;
+
+        return File.Exists(preferred) ? preferred : Resolve();
+    }
+
     public static string Resolve()
     {
         // 1. PowerShell 7 — look on PATH

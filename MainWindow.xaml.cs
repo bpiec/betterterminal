@@ -8,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using BetterTerminal.Persistence;
 using BetterTerminal.Services;
 using BetterTerminal.ViewModels;
 using BetterTerminal.Views;
@@ -55,6 +56,19 @@ public partial class MainWindow : Window
         };
 
         _vm = new MainViewModel();
+
+        // Restore before anything subscribes or attaches a terminal: LoadFrom replaces the
+        // view-model's default session, and doing it here means no handler sees that churn
+        // and no shell is started for a session that is about to be discarded.
+        _vm.LoadFrom(WorkspaceStore.Load());
+
+        Closing += (_, _) => SaveWorkspace();
+
+        // Logging off or shutting down does not reliably reach Closing, and SessionEnding is
+        // the documented hook for it. Saving twice is harmless: the write is small and atomic.
+        if (Application.Current is { } application)
+            application.SessionEnding += (_, _) => SaveWorkspace();
+
         _vm.RenameRequested += OnRenameRequested;
         _vm.PropertyChanged += OnViewModelPropertyChanged;
         _vm.Sessions.CollectionChanged += OnSessionsChanged;
@@ -82,7 +96,9 @@ public partial class MainWindow : Window
 
         var term = new EasyTerminalControl
         {
-            StartupCommandLine         = session.Shell,
+            // Carries the restored working directory as shell arguments: the control has no
+            // property for it.
+            StartupCommandLine         = ShellCommandLine.Build(session.Shell, session.WorkingDirectory),
             // Font must be set before Theme so it's picked up by SetTheme internally.
             FontFamilyWhenSettingTheme = new FontFamily("Cascadia Mono"),
             FontSizeWhenSettingTheme   = 12,
@@ -109,18 +125,26 @@ public partial class MainWindow : Window
             {
                 if (output.Length == 0) return;
 
-                // Resolve OSC title, handling sequences split across chunks.
+                // Resolve the OSC title and the OSC 9;9 directory report, handling sequences
+                // split across chunks. Both parsers scan the same text and each ignores what
+                // it does not own, so the tail is buffered from whichever reports the earlier
+                // incomplete sequence.
                 string? oscTitle;
-                int trailingPartialStart;
+                string? oscCwd;
+                int titlePartial;
+                int cwdPartial;
 
                 if (_oscBuffers.TryRemove(session.Id, out var buffered))
                 {
                     // Combine buffered partial with current chunk (requires allocation).
                     var combined = string.Concat(buffered, output.ToString());
-                    oscTitle = OscTitleParser.ParseOscTitle(combined.AsSpan(), out trailingPartialStart);
-                    if (trailingPartialStart >= 0)
+                    oscTitle = OscTitleParser.ParseOscTitle(combined.AsSpan(), out titlePartial);
+                    oscCwd   = OscCwdParser.ParseOscCwd(combined.AsSpan(), out cwdPartial);
+
+                    int partialStart = OscBuffering.EarliestPartial(titlePartial, cwdPartial);
+                    if (partialStart >= 0)
                     {
-                        var partial = combined[trailingPartialStart..];
+                        var partial = combined[partialStart..];
                         if (partial.Length <= 512)
                             _oscBuffers[session.Id] = partial;
                     }
@@ -128,10 +152,13 @@ public partial class MainWindow : Window
                 else
                 {
                     // Fast path — parse Span directly, no allocation unless partial found.
-                    oscTitle = OscTitleParser.ParseOscTitle(output, out trailingPartialStart);
-                    if (trailingPartialStart >= 0)
+                    oscTitle = OscTitleParser.ParseOscTitle(output, out titlePartial);
+                    oscCwd   = OscCwdParser.ParseOscCwd(output, out cwdPartial);
+
+                    int partialStart = OscBuffering.EarliestPartial(titlePartial, cwdPartial);
+                    if (partialStart >= 0)
                     {
-                        var partial = output[trailingPartialStart..].ToString();
+                        var partial = output[partialStart..].ToString();
                         if (partial.Length <= 512)
                             _oscBuffers[session.Id] = partial;
                     }
@@ -151,11 +178,48 @@ public partial class MainWindow : Window
                     timer.Stop();
                     timer.Start();
 
-                    if (oscTitle is not null)
+                    // A name the user chose wins over whatever the shell keeps announcing.
+                    if (oscTitle is not null && !session.HasCustomTitle)
                         session.Title = oscTitle;
+
+                    if (oscCwd is not null)
+                    {
+                        session.WorkingDirectory        = oscCwd;
+                        session.ReportsWorkingDirectory = true;
+                    }
                 });
             };
         };
+    }
+
+    /// <summary>Captures each session's directory, then writes the workspace file.</summary>
+    private void SaveWorkspace()
+    {
+        CaptureWorkingDirectories();
+        WorkspaceStore.Save(_vm.ToState());
+    }
+
+    /// <summary>
+    /// Fallback for sessions whose shell never reported a directory itself: ask the OS for the
+    /// process's working directory. Run once while closing.
+    ///
+    /// Sessions that did report (<see cref="SessionViewModel.ReportsWorkingDirectory"/>) are
+    /// skipped deliberately. For PowerShell the two sources disagree — the report says where
+    /// the user is, the process still says where the session started — so overwriting here
+    /// would throw away the right answer. This path is what makes <c>cmd.exe</c>, where <c>cd</c>
+    /// does move the process, and unknown shells work without any hook.
+    /// </summary>
+    private void CaptureWorkingDirectories()
+    {
+        foreach (var session in _vm.Sessions)
+        {
+            if (session.ReportsWorkingDirectory) continue;
+            if (!_terminals.TryGetValue(session.Id, out var term)) continue;
+            if (ShellProcessInspector.GetPid(term.ConPTYTerm?.Process) is not { } pid) continue;
+
+            if (ShellProcessInspector.GetWorkingDirectory(pid) is { } directory)
+                session.WorkingDirectory = directory;
+        }
     }
 
     private void DetachTerminal(SessionViewModel session)
@@ -402,6 +466,11 @@ public partial class MainWindow : Window
     {
         var dialog = new RenameDialog(session.Title) { Owner = this };
         if (dialog.ShowDialog() == true && dialog.NewName is not null)
+        {
             session.Title = dialog.NewName;
+            // From now on the shell's OSC titles are ignored for this session, and that
+            // choice is persisted — otherwise a restored name is lost on the next startup.
+            session.HasCustomTitle = true;
+        }
     }
 }

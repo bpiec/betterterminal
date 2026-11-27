@@ -19,11 +19,36 @@ public partial class SessionViewModel : ObservableObject
     public Guid   Id    { get; }
     public string Shell { get; }
 
+    /// <summary>
+    /// Last known directory, used to reopen the session there — from the shell's own OSC 9;9
+    /// report, or from the process for shells that get no hook. Written from the UI thread by
+    /// the output callback; nothing binds to it, so it is a plain property rather than an
+    /// observable one.
+    /// </summary>
+    public string? WorkingDirectory { get; set; }
+
+    /// <summary>
+    /// True once the shell has reported its directory itself (OSC 9;9). Not persisted — it
+    /// describes this run only. While true, the process-level fallback must leave
+    /// <see cref="WorkingDirectory"/> alone: for PowerShell the reported value is where the
+    /// user actually is, while the process still points at the startup directory.
+    /// </summary>
+    public bool ReportsWorkingDirectory { get; set; }
+
+    /// <summary>
+    /// Set when the user renames the session, and persisted. While true the OSC title stream
+    /// is ignored for this session — otherwise the shell would overwrite the chosen name
+    /// moments after a restore.
+    /// </summary>
+    public bool HasCustomTitle { get; set; }
+
     public SessionViewModel(Session model)
     {
-        Id     = model.Id;
-        Shell  = model.Shell;
-        _title = model.Title;
+        Id               = model.Id;
+        Shell            = model.Shell;
+        WorkingDirectory = model.WorkingDirectory;
+        HasCustomTitle   = model.HasCustomTitle;
+        _title           = model.Title;
     }
 
     /// <summary>
@@ -72,5 +97,12 @@ public partial class SessionViewModel : ObservableObject
     }
 
     /// <summary>Snapshot back to a persisted model.</summary>
-    public Session ToModel() => new() { Id = Id, Shell = Shell, Title = Title };
+    public Session ToModel() => new()
+    {
+        Id               = Id,
+        Shell            = Shell,
+        Title            = Title,
+        WorkingDirectory = WorkingDirectory,
+        HasCustomTitle   = HasCustomTitle,
+    };
 }

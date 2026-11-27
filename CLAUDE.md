@@ -29,7 +29,7 @@ dotnet test
 
 Test project: `BetterTerminal.Tests/` (separate `.csproj`, excluded from the main project's SDK glob via `<Compile Remove="BetterTerminal.Tests\**\*"/>`).
 
-54 tests total — all must pass before merging.
+179 tests total — all must pass before merging.
 
 ---
 
@@ -49,21 +49,38 @@ BetterTerminal/
 ├── ViewModels/
 │   ├── MainViewModel.cs            — Sessions (ObservableCollection), ActiveSession,
 │   │                                 AddSession / CloseSession / RequestRename commands
-│   └── SessionViewModel.cs         — Title ([ObservableProperty]), IsActive, ToModel()
+│   ├── MainViewModel.Persistence.cs — partial: ToState() / LoadFrom(state)
+│   └── SessionViewModel.cs         — Title ([ObservableProperty]), IsActive, WorkingDirectory,
+│                                     HasCustomTitle, ToModel()
 ├── Views/
 │   └── RenameDialog.xaml/.cs       — SizeToContent=Height modal; IsDefault/IsCancel buttons
 ├── Services/
 │   ├── OscTitleParser.cs           — ParseOscTitle(): extracts OSC 0/2 titles, handles fragmentation
+│   ├── OscBuffering.cs             — EarliestPartial(): one buffer shared by both OSC parsers
+│   ├── OscCwdParser.cs             — ParseOscCwd(): OSC 9;9 / OSC 7 directory reports
+│   ├── ShellIntegration.cs         — per-shell hook injected to make sessions report their directory
+│   ├── ShellProcessInspector.cs    — GetWorkingDirectory(): reads a shell process's cwd from its PEB
+│   ├── ShellCommandLine.cs         — Build(): shell + working directory → command line
 │   ├── ShellLocator.cs             — Resolve(): pwsh → powershell.exe → cmd.exe
 │   └── TerminalThemeFactory.cs     — CreateDark(): Campbell colour scheme for EasyTerminalControl
-├── Persistence/                    — empty (M3 not yet implemented)
+├── Persistence/
+│   ├── WorkspaceState.cs           — root DTO written to workspace.json
+│   └── WorkspaceStore.cs           — Load/Save, %APPDATA% path, atomic write
 ├── Controls/                       — empty (future)
 └── BetterTerminal.Tests/
-    ├── ViewModels/MainViewModelTests.cs      — 14 tests
+    ├── ViewModels/MainViewModelTests.cs      — 15 tests
     ├── ViewModels/SessionViewModelTests.cs   — 9 tests
+    ├── ViewModels/MainViewModelPersistenceTests.cs — 15 tests
     ├── Services/OscTitleParserTests.cs        — 17 tests
-    ├── Services/ShellLocatorTests.cs         — 4 tests
-    └── Services/TerminalThemeFactoryTests.cs — 9 tests
+    ├── Services/ShellProcessInspectorTests.cs — 13 tests
+    ├── Services/ShellIntegrationTests.cs     — 7 tests (spawn real shells)
+    ├── Services/OscCwdParserTests.cs         — 25 tests
+    ├── Services/OscBufferingTests.cs         — 7 tests
+    ├── Services/ShellCommandLineTests.cs     — 18 tests
+    ├── Services/ShellLocatorTests.cs         — 8 tests
+    ├── Services/TerminalHistoryServiceTests.cs — 21 tests
+    ├── Services/TerminalThemeFactoryTests.cs — 9 tests
+    └── Persistence/WorkspaceStoreTests.cs    — 15 tests
 ```
 
 ---
@@ -114,6 +131,107 @@ private void AddSession() { ... }
 ```
 
 Partial class required. `AllowUnsafeBlocks=true` in csproj for source generators.
+
+### Session persistence
+
+State lives in `%APPDATA%\BetterTerminal\workspace.json`, written on `Closing` and read in the
+`MainWindow` constructor **before** anything subscribes or attaches a terminal — `LoadFrom`
+replaces the view-model's default session, and doing it later would start a shell for a
+session about to be discarded.
+
+The mapping sits in `ViewModels/MainViewModel.Persistence.cs`, a separate partial file, so
+persistence and the rest of the view-model never touch each other. `WorkspaceState` carries a
+`Version` from day one and `System.Text.Json` ignores unknown members, so a build that adds a
+field still reads older files and vice versa — no migration step. Any failure (missing,
+unreadable, corrupt) degrades to "no saved state" and the app starts as it did before
+persistence existed; a corrupt file is renamed `.bad` rather than overwritten.
+
+Saving also hangs off `Application.SessionEnding`, not just `Closing`: logging off or shutting
+down does not reliably reach `Closing`, and writing twice is harmless because the write is
+small and atomic.
+
+A restored `Shell` path is run through `ShellLocator.ResolveOrFallback`, because a stored path
+can go stale — the file lives in roaming AppData and may arrive on a machine without that
+shell. A missing path falls back to the normal resolution, so the session comes back alive
+rather than as an empty terminal with no process; a bare name like `cmd.exe` is left for the OS
+to resolve through PATH, since replacing it would turn a cmd session into a PowerShell one.
+
+Three traps, each the reason for a piece of code that looks optional:
+
+- **A computed property is serialized unless told otherwise.** `WorkspaceState.IsEmpty` needs
+  `[JsonIgnore]`, or it lands in the file as a field that means nothing on the way back in.
+- **The shell overwrites restored names.** It keeps emitting OSC titles, so a restored custom
+  title survives about a second. `SessionViewModel.HasCustomTitle` is set by the rename dialog,
+  persisted, and checked before any OSC title is applied.
+- **Working directories must be learned, then re-applied, and both halves are shell-specific.**
+  See the next two sections.
+
+### Learning a session's directory
+
+A terminal cannot ask a shell where it is: the pseudoconsole carries characters, not state, and
+there is no reverse channel. The shell has to announce it, and none does by default — a stock
+`pwsh` prompt is literally `"PS $(path)> "`, plain text with no escape sequences.
+
+Worse, "where the shell is" means two different things. `cmd.exe` uses the process's Win32
+working directory, so its `cd` moves the process. PowerShell's `Set-Location` changes its own
+provider location (`$PWD`), which is managed state inside the process and may not even be a
+directory (`cd HKLM:\Software` is a valid location) — it deliberately leaves the process
+directory alone. Reading the process therefore reports where a PowerShell session *started*,
+never where the user went.
+
+So there are two mechanisms, and both are needed:
+
+**1. `ShellIntegration` — inject the reporting hook (primary).** Other terminals tell users to
+edit their PowerShell profile; this app injects the hook through the command line it already
+controls, so sessions report out of the box and nothing outside the app changes. Both hooks
+emit OSC 9;9 (`ESC ] 9 ; 9 ; path ST`), which `OscCwdParser` reads back out of the output
+stream, and both filter on the `FileSystem` provider so a registry location is never saved.
+
+| Shell | Hook | Why |
+|---|---|---|
+| `pwsh` | `SessionState.InvokeCommand.LocationChangedAction` + one report at startup | fires on every location change and leaves the user's `prompt` untouched; the event does not fire for the initial directory, hence the extra report |
+| `powershell.exe` 5.1 | wraps `prompt`, calling the original first | 5.1 has **no** `LocationChangedAction` — assigning it prints an error into the session |
+| `cmd.exe`, unknown | none | cmd's `cd` moves the process, so mechanism 2 covers it; guessing syntax for an unknown shell would more likely break the command line |
+
+The hooks are strings run by a real shell, so a typo cannot fail the build — it would surface
+only as "directories stopped being restored". `ShellIntegrationTests` runs both hooks for real,
+reads the sequences back, and asserts nothing lands on stderr and a custom `prompt` survives.
+
+**2. `ShellProcessInspector` — read the process (fallback).** `NtQueryInformationProcess` → PEB
+→ `RTL_USER_PROCESS_PARAMETERS.CurrentDirectory`, run once by
+`MainWindow.CaptureWorkingDirectories` while closing. This is what makes `cmd.exe` and unknown
+shells work with no hook at all.
+
+It **skips any session that reported via OSC** (`SessionViewModel.ReportsWorkingDirectory`).
+That is not an optimisation: for PowerShell the two sources disagree, and overwriting the
+reported directory with the process's startup directory would throw away the right answer —
+which is exactly the bug this arrangement replaced.
+
+Reading the PEB rests on undocumented structures, so every failure path returns null and the
+session persists without a directory. It cannot read an elevated shell (`OpenProcess` is
+refused) or a 32-bit shell under this 64-bit app (different PEB layout). Two tests guard it:
+one reads the current process's own directory as a canary, the other asserts the terminal
+library still exposes the public `Pid` getter the process id comes from. Two more characterise
+the split that makes the fallback necessary — PowerShell navigation invisible to the process,
+`cmd.exe` navigation visible.
+
+### Re-applying a directory on restore
+
+`EasyTerminalControl` exposes no working-directory property — only `StartupCommandLine` — so
+`ShellCommandLine.Build` encodes the directory as arguments:
+
+| Shell | Arguments |
+|---|---|
+| `pwsh` (7+) | `-WorkingDirectory "<path>"` |
+| `powershell.exe` (5.1) | `-NoExit -Command "Set-Location -LiteralPath '<path>'"` |
+| `cmd.exe` | `/K cd /d "<path>"` |
+
+Windows PowerShell 5.1 **accepts `-WorkingDirectory` and silently ignores it**, starting in the
+parent's directory with no error — hence the different form. A directory that no longer exists
+is dropped rather than passed on, because the shell would start anyway and print an error on
+every launch. Unknown shells get no directory arguments. Two quoting rules matter: the shell
+path needs quoting (the defaults live under "Program Files"), and a trailing backslash is
+doubled or it escapes the closing quote (`"C:\"` parses as `C:"`).
 
 ### ContextMenu binding trick
 
@@ -271,7 +389,7 @@ SourceInitialized += (_, _) =>
 |---|---|---|
 | M1 | Done | Custom chrome title bar, sidebar, session list, new/close/rename, placeholder main area |
 | M2 | Done | Real ConPTY sessions via EasyWindowsTerminalControl |
-| M3 | **Pending** | JSON persistence — save and restore sessions across launches |
+| M3 | Done | JSON persistence — sessions, order, active session, working directory |
 | M4 | Done | Sidebar drag-to-reorder (native WPF DragDrop + `ObservableCollection.Move`) |
 
 ---
