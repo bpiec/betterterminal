@@ -69,7 +69,9 @@ public partial class MainWindow : Window
         if (Application.Current is { } application)
             application.SessionEnding += (_, _) => SaveWorkspace();
 
-        _vm.RenameRequested += OnRenameRequested;
+        _vm.RenameRequested      += OnRenameRequested;
+        _vm.GroupRenameRequested += OnGroupRenameRequested;
+        _vm.GroupCloseRequested  += OnGroupCloseRequested;
         _vm.PropertyChanged += OnViewModelPropertyChanged;
         _vm.Sessions.CollectionChanged += OnSessionsChanged;
 
@@ -412,11 +414,17 @@ public partial class MainWindow : Window
         if (_draggedSession is null) return;
 
         var listBox = (ListBox)sender;
-        int targetIndex = GetDropIndex(listBox, e.GetPosition(listBox));
-        int sourceIndex = _vm.Sessions.IndexOf(_draggedSession);
 
-        if (sourceIndex >= 0 && sourceIndex != targetIndex)
-            _vm.Sessions.Move(sourceIndex, targetIndex);
+        // The list holds rows (group headers + sessions), so a row index is not a session
+        // index. SidebarDrop translates the drop position into "which group, and where in
+        // Sessions"; ApplyDrop then only reorders and re-tags — never removes — so the
+        // dragged session's shell survives being moved into or out of a group.
+        int insertAt = GetInsertIndex(listBox, e.GetPosition(listBox));
+
+        var target = SidebarDrop.Resolve(
+            _vm.SidebarRows.ToList(), insertAt, _draggedSession, _vm.Sessions.ToList());
+
+        _vm.ApplyDrop(_draggedSession, target);
 
         _draggedSession = null;
     }
@@ -448,7 +456,12 @@ public partial class MainWindow : Window
     private void HideDropLine()
         => DropLine.Visibility = Visibility.Collapsed;
 
-    private static int GetDropIndex(ListBox listBox, Point dropPos)
+    /// <summary>
+    /// The row index the drop line sits in front of: 0 above everything,
+    /// <c>Items.Count</c> below everything. Note this is an insert-before index, unlike a
+    /// Move() target — <see cref="SidebarDrop"/> converts it.
+    /// </summary>
+    private static int GetInsertIndex(ListBox listBox, Point dropPos)
     {
         for (int i = 0; i < listBox.Items.Count; i++)
         {
@@ -457,7 +470,7 @@ public partial class MainWindow : Window
             var midY = item.TranslatePoint(new Point(0, item.ActualHeight / 2), listBox).Y;
             if (dropPos.Y < midY) return i;
         }
-        return listBox.Items.Count - 1;
+        return listBox.Items.Count;
     }
 
     // ── Rename handler ───────────────────────────────────────────────────
@@ -472,5 +485,27 @@ public partial class MainWindow : Window
             // choice is persisted — otherwise a restored name is lost on the next startup.
             session.HasCustomTitle = true;
         }
+    }
+
+    private void OnGroupRenameRequested(SessionGroupViewModel group)
+    {
+        var dialog = new RenameDialog(group.Title) { Owner = this, Title = "Rename Group" };
+        if (dialog.ShowDialog() == true && dialog.NewName is not null)
+            group.Title = dialog.NewName;
+    }
+
+    /// <summary>
+    /// Closing a group kills every shell inside it, so confirm before letting the
+    /// view-model go ahead. The view-model only asks for non-empty groups.
+    /// </summary>
+    private void OnGroupCloseRequested(SessionGroupViewModel group)
+    {
+        int count = _vm.SessionsIn(group).Count;
+        string message =
+            $"Close \"{group.Title}\" and its {count} session{(count == 1 ? "" : "s")}? " +
+            "The shells running inside will be terminated.";
+
+        if (ConfirmDialog.Ask(this, "Close Group", message, "Close Group"))
+            _vm.CloseGroupConfirmed(group);
     }
 }

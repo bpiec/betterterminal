@@ -13,8 +13,30 @@ public partial class SessionViewModel : ObservableObject
     [ObservableProperty]
     private string _title;
 
+    /// <summary>
+    /// True while the session is producing output (cleared by the idle timer ~500 ms
+    /// after output stops). This is <b>activity</b>, not selection — the selected row
+    /// is <c>MainViewModel.SelectedRow</c>.
+    /// </summary>
     [ObservableProperty]
     private bool _isActive;
+
+    /// <summary>
+    /// Group membership, or null when the session sits loose in the sidebar.
+    /// Changing this is the <i>only</i> step needed to move a session between groups:
+    /// <c>MainViewModel.Sessions</c> stays untouched, so the ConPTY terminal is never
+    /// detached and the shell keeps running.
+    /// </summary>
+    [ObservableProperty]
+    private Guid? _groupId;
+
+    /// <summary>
+    /// True when this session is drawn inside a group, so the sidebar indents its row.
+    /// Maintained by <c>MainViewModel</c> rather than derived from <see cref="GroupId"/>,
+    /// because a stale id means "ungrouped" and only the owner knows which groups exist.
+    /// </summary>
+    [ObservableProperty]
+    private bool _isGrouped;
 
     public Guid   Id    { get; }
     public string Shell { get; }
@@ -49,6 +71,7 @@ public partial class SessionViewModel : ObservableObject
         WorkingDirectory = model.WorkingDirectory;
         HasCustomTitle   = model.HasCustomTitle;
         _title           = model.Title;
+        _groupId         = model.GroupId;
     }
 
     /// <summary>
@@ -104,5 +127,6 @@ public partial class SessionViewModel : ObservableObject
         Title            = Title,
         WorkingDirectory = WorkingDirectory,
         HasCustomTitle   = HasCustomTitle,
+        GroupId          = GroupId,
     };
 }

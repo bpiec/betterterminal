@@ -116,6 +116,7 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="*"/>      <!-- session list -->
                 <RowDefinition Height="Auto"/>   <!-- clear-history btn -->
+                <RowDefinition Height="Auto"/>   <!-- new-group btn -->
                 <RowDefinition Height="Auto"/>   <!-- new-session btn -->
             </Grid.RowDefinitions>
 
@@ -128,8 +129,8 @@
                      DragOver="SessionList_DragOver"
                      Drop="SessionList_Drop"
                      DragLeave="SessionList_DragLeave"
-                     ItemsSource="{Binding Sessions}"
-                     SelectedItem="{Binding ActiveSession, Mode=TwoWay}"
+                     ItemsSource="{Binding SidebarRows}"
+                     SelectedItem="{Binding SelectedRow, Mode=TwoWay}"
                      Background="Transparent"
                      BorderThickness="0"
                      Padding="0"
@@ -152,7 +153,14 @@
                     </Style>
                 </ListBox.ItemContainerStyle>
 
-                <ListBox.ItemTemplate>
+                <!--
+                    Two implicit templates keyed by type: the ListBox holds a flattened
+                    row list (SidebarRows) mixing group headers and sessions, so WPF picks
+                    the template per item. No ItemTemplate / selector needed.
+                -->
+                <ListBox.Resources>
+
+                    <!-- ───── Session row ───── -->
                     <DataTemplate DataType="{x:Type vm:SessionViewModel}">
                         <Border x:Name="Row"
                                 Height="36"
@@ -168,6 +176,21 @@
                                                         RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                               CommandParameter="{Binding PlacementTarget.DataContext,
                                                         RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                    <Separator/>
+                                    <MenuItem Header="New Group from This"
+                                              Command="{Binding PlacementTarget.Tag.CreateGroupFromSessionCommand,
+                                                        RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                              CommandParameter="{Binding PlacementTarget.DataContext,
+                                                        RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                    <!-- Only meaningful for a session that is in a group -->
+                                    <MenuItem Header="Remove from Group"
+                                              Command="{Binding PlacementTarget.Tag.UngroupCommand,
+                                                        RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                              CommandParameter="{Binding PlacementTarget.DataContext,
+                                                        RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                              Visibility="{Binding PlacementTarget.DataContext.IsGrouped,
+                                                        RelativeSource={RelativeSource AncestorType=ContextMenu},
+                                                        Converter={StaticResource BoolToVisibility}}"/>
                                     <Separator/>
                                     <MenuItem Header="Close"
                                               Command="{Binding PlacementTarget.Tag.CloseSessionCommand,
@@ -187,7 +210,7 @@
                                            VerticalAlignment="Bottom"
                                            Fill="#99E81224"/>
 
-                            <Grid Margin="10,0,6,0">
+                            <Grid x:Name="RowContent" Margin="10,0,6,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
@@ -241,6 +264,10 @@
                         </Border>
 
                         <DataTemplate.Triggers>
+                            <!-- Indent rows that belong to a group -->
+                            <DataTrigger Value="True" Binding="{Binding IsGrouped}">
+                                <Setter TargetName="RowContent" Property="Margin" Value="28,0,6,0"/>
+                            </DataTrigger>
                             <DataTrigger Value="True"
                                          Binding="{Binding IsSelected,
                                                    RelativeSource={RelativeSource AncestorType=ListBoxItem}}">
@@ -262,7 +289,109 @@
                             </Trigger>
                         </DataTemplate.Triggers>
                     </DataTemplate>
-                </ListBox.ItemTemplate>
+
+                    <!-- ───── Group header row ───── -->
+                    <DataTemplate DataType="{x:Type vm:SessionGroupViewModel}">
+                        <Border x:Name="GroupRow"
+                                Height="30"
+                                Cursor="Hand"
+                                Background="Transparent"
+                                Tag="{Binding DataContext,
+                                      RelativeSource={RelativeSource AncestorType=Window}}">
+
+                            <Border.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="Rename Group"
+                                              Command="{Binding PlacementTarget.Tag.RequestGroupRenameCommand,
+                                                        RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                              CommandParameter="{Binding PlacementTarget.DataContext,
+                                                        RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                    <MenuItem Header="Expand / Collapse"
+                                              Command="{Binding PlacementTarget.Tag.ToggleGroupCommand,
+                                                        RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                              CommandParameter="{Binding PlacementTarget.DataContext,
+                                                        RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                    <Separator/>
+                                    <!-- Confirms first when the group still has sessions -->
+                                    <MenuItem Header="Close Group"
+                                              Command="{Binding PlacementTarget.Tag.RequestCloseGroupCommand,
+                                                        RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                              CommandParameter="{Binding PlacementTarget.DataContext,
+                                                        RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                </ContextMenu>
+                            </Border.ContextMenu>
+
+                            <Grid Margin="6,0,6,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>   <!-- chevron -->
+                                    <ColumnDefinition Width="*"/>      <!-- title -->
+                                    <ColumnDefinition Width="Auto"/>   <!-- count / activity -->
+                                </Grid.ColumnDefinitions>
+
+                                <Button x:Name="Chevron"
+                                        Grid.Column="0"
+                                        Content="▾"
+                                        FontSize="9"
+                                        Width="18" Height="18"
+                                        Padding="0"
+                                        Style="{StaticResource GhostBtn}"
+                                        ToolTip="Expand / collapse"
+                                        Command="{Binding DataContext.ToggleGroupCommand,
+                                                  RelativeSource={RelativeSource AncestorType=Window}}"
+                                        CommandParameter="{Binding}"/>
+
+                                <TextBlock Grid.Column="1"
+                                           Text="{Binding Title}"
+                                           Margin="5,0,0,0"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextBrush}"
+                                           VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis"/>
+
+                                <Grid Grid.Column="2" MinWidth="18" Height="18">
+                                    <TextBlock x:Name="CountBadge"
+                                               Text="{Binding SessionCount}"
+                                               FontSize="10"
+                                               Foreground="{StaticResource DimBrush}"
+                                               HorizontalAlignment="Right"
+                                               VerticalAlignment="Center"/>
+                                    <!-- Shown only while collapsed: activity inside you can't see -->
+                                    <Ellipse x:Name="GroupDot"
+                                             Width="8" Height="8"
+                                             Fill="#16C60C"
+                                             HorizontalAlignment="Right"
+                                             VerticalAlignment="Center"
+                                             Visibility="Collapsed"/>
+                                </Grid>
+                            </Grid>
+                        </Border>
+
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{Binding IsExpanded}" Value="False">
+                                <Setter TargetName="Chevron" Property="Content" Value="▸"/>
+                            </DataTrigger>
+                            <DataTrigger Value="True"
+                                         Binding="{Binding IsSelected,
+                                                   RelativeSource={RelativeSource AncestorType=ListBoxItem}}">
+                                <Setter TargetName="GroupRow" Property="Background"
+                                        Value="{StaticResource ActiveBrush}"/>
+                            </DataTrigger>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding HasActivity}" Value="True"/>
+                                    <Condition Binding="{Binding IsExpanded}"  Value="False"/>
+                                </MultiDataTrigger.Conditions>
+                                <Setter TargetName="GroupDot"   Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="CountBadge" Property="Visibility" Value="Hidden"/>
+                            </MultiDataTrigger>
+                            <Trigger SourceName="GroupRow" Property="IsMouseOver" Value="True">
+                                <Setter TargetName="GroupRow" Property="Background"
+                                        Value="{StaticResource HoverBrush}"/>
+                            </Trigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ListBox.Resources>
             </ListBox>
 
             <!-- Drop indicator overlay — floats above the list, not hit-testable -->
@@ -286,8 +415,19 @@
                     BorderThickness="0,1,0,0"
                     Click="ClearHistory_Click"/>
 
-            <!-- New-session button -->
+            <!-- New-group button -->
             <Button Grid.Row="2"
+                    Content="🗂  New Group"
+                    Height="36"
+                    FontSize="12"
+                    Style="{StaticResource GhostBtn}"
+                    BorderBrush="{StaticResource SepBrush}"
+                    BorderThickness="0,1,0,0"
+                    ToolTip="Create an empty group"
+                    Command="{Binding CreateGroupCommand}"/>
+
+            <!-- New-session button -->
+            <Button Grid.Row="3"
                     Content="＋  New Session"
                     Height="40"
                     FontSize="12"
@@ -309,6 +449,36 @@
              ══════════════════════════════════════════════════════════ -->
         <Grid x:Name="TerminalHost"
               Grid.Row="1" Grid.Column="2"
-              Background="{StaticResource BgBrush}"/>
+              Background="{StaticResource BgBrush}">
+
+            <!--
+                Shown when no session is on screen: either a group header is selected
+                (its sessions keep running in the background) or everything is closed.
+                Declared first so the terminals added in code-behind sit above it.
+            -->
+            <StackPanel HorizontalAlignment="Center"
+                        VerticalAlignment="Center">
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding ActiveSession}" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </StackPanel.Style>
+
+                <TextBlock Text="{Binding EmptyStateHeading}"
+                           HorizontalAlignment="Center"
+                           Foreground="{StaticResource TextBrush}"
+                           FontSize="15"/>
+                <TextBlock Text="{Binding EmptyStateDetail}"
+                           HorizontalAlignment="Center"
+                           Margin="0,7,0,0"
+                           Foreground="{StaticResource DimBrush}"
+                           FontSize="12"/>
+            </StackPanel>
+        </Grid>
     </Grid>
 </Window>

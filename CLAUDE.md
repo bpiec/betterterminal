@@ -29,7 +29,7 @@ dotnet test
 
 Test project: `BetterTerminal.Tests/` (separate `.csproj`, excluded from the main project's SDK glob via `<Compile Remove="BetterTerminal.Tests\**\*"/>`).
 
-179 tests total — all must pass before merging.
+267 tests total — all must pass before merging.
 
 ---
 
@@ -47,13 +47,17 @@ BetterTerminal/
 ├── Models/
 │   └── Session.cs                  — plain record: Id (Guid), Title, Shell, WorkingDirectory
 ├── ViewModels/
-│   ├── MainViewModel.cs            — Sessions (ObservableCollection), ActiveSession,
-│   │                                 AddSession / CloseSession / RequestRename commands
-│   ├── MainViewModel.Persistence.cs — partial: ToState() / LoadFrom(state)
-│   └── SessionViewModel.cs         — Title ([ObservableProperty]), IsActive, WorkingDirectory,
-│                                     HasCustomTitle, ToModel()
+│   ├── MainViewModel.cs            — Sessions, Groups, SidebarRows, SelectedRow/ActiveSession,
+│   │                                 session + group commands, ApplyDrop
+│   ├── MainViewModel.Persistence.cs — partial: ToState() / LoadFrom(state), sessions + groups
+│   ├── SessionViewModel.cs         — Title ([ObservableProperty]), IsActive, GroupId,
+│   │                                 WorkingDirectory, HasCustomTitle, ToModel()
+│   ├── SessionGroupViewModel.cs    — Title, IsExpanded, SessionCount, HasActivity, ToModel(order)
+│   ├── SidebarLayout.cs            — BuildRows(): groups + sessions → flat row list
+│   └── SidebarDrop.cs              — Resolve(): drop row index → (group, Sessions index)
 ├── Views/
-│   └── RenameDialog.xaml/.cs       — SizeToContent=Height modal; IsDefault/IsCancel buttons
+│   ├── RenameDialog.xaml/.cs       — SizeToContent=Height modal; IsDefault/IsCancel buttons
+│   └── ConfirmDialog.xaml/.cs      — dark MessageBox stand-in; ConfirmDialog.Ask(...)
 ├── Services/
 │   ├── OscTitleParser.cs           — ParseOscTitle(): extracts OSC 0/2 titles, handles fragmentation
 │   ├── OscBuffering.cs             — EarliestPartial(): one buffer shared by both OSC parsers
@@ -70,7 +74,8 @@ BetterTerminal/
 └── BetterTerminal.Tests/
     ├── ViewModels/MainViewModelTests.cs      — 15 tests
     ├── ViewModels/SessionViewModelTests.cs   — 9 tests
-    ├── ViewModels/MainViewModelPersistenceTests.cs — 15 tests
+    ├── ViewModels/MainViewModelPersistenceTests.cs — 16 tests
+    ├── ViewModels/MainViewModelGroupPersistenceTests.cs — 14 tests
     ├── Services/OscTitleParserTests.cs        — 17 tests
     ├── Services/ShellProcessInspectorTests.cs — 13 tests
     ├── Services/ShellIntegrationTests.cs     — 7 tests (spawn real shells)
@@ -80,7 +85,10 @@ BetterTerminal/
     ├── Services/ShellLocatorTests.cs         — 8 tests
     ├── Services/TerminalHistoryServiceTests.cs — 21 tests
     ├── Services/TerminalThemeFactoryTests.cs — 9 tests
-    └── Persistence/WorkspaceStoreTests.cs    — 15 tests
+    ├── Persistence/WorkspaceStoreTests.cs    — 16 tests
+    ├── ViewModels/SidebarLayoutTests.cs      — 12 tests
+    ├── ViewModels/SidebarDropTests.cs        — 14 tests
+    └── ViewModels/MainViewModelGroupTests.cs — 48 tests
 ```
 
 ---
@@ -166,6 +174,27 @@ Three traps, each the reason for a piece of code that looks optional:
 - **Working directories must be learned, then re-applied, and both halves are shell-specific.**
   See the next two sections.
 
+### Groups in the workspace file
+
+Membership is stored on the session (`Session.GroupId`), so `WorkspaceState.Groups` only
+carries each group's own state: title, collapsed or not, and `Order`.
+
+Two rules that are easy to get wrong:
+
+- **Groups are restored before sessions.** A `GroupId` only resolves against groups that
+  already exist, and an unresolved one renders the session as ungrouped — so loading sessions
+  first would quietly flatten the sidebar.
+- **`IsEmpty` keys off sessions alone.** A file with groups but no sessions leaves the normal
+  first-run behaviour untouched; restoring empty groups over a fresh session would be more
+  surprising than useful.
+
+Order comes from the position in `Groups` while running; `SessionGroup.Order` exists only so
+that ordering survives the round trip, and `LoadFrom` sorts by it.
+
+A hand-edited `groupId` that is not a valid GUID makes the whole document unreadable, which
+degrades exactly like any other corruption: no saved state, file kept as `.bad`, app starts
+normally.
+
 ### Learning a session's directory
 
 A terminal cannot ask a shell where it is: the pseudoconsole carries characters, not state, and
@@ -232,6 +261,34 @@ is dropped rather than passed on, because the shell would start anyway and print
 every launch. Unknown shells get no directory arguments. Two quoting rules matter: the shell
 path needs quoting (the defaults live under "Program Files"), and a trailing backslash is
 doubled or it escapes the closing quote (`"C:\"` parses as `C:"`).
+### Session groups
+
+The sidebar groups sessions, and the whole design is shaped by one rule: **`Sessions` stays
+flat and complete**, because that collection is what `OnSessionsChanged` uses to create and
+tear down ConPTY terminals. Group membership is therefore a single `Guid? GroupId` on the
+session — moving a session between groups changes one property, so nothing is ever removed
+from `Sessions` and no shell dies.
+
+- `SidebarLayout.BuildRows()` flattens `Groups` + `Sessions` into `SidebarRows`: groups first
+  (each header followed by its members), then ungrouped sessions. A collapsed group
+  contributes its header only; a session with a stale `GroupId` renders as ungrouped so it
+  can never become invisible.
+- Rows are the **existing view-model instances**, not wrappers, and the ListBox picks a
+  template per type (`DataTemplate DataType=...` in `ListBox.Resources`). That keeps
+  `ListBox.SelectedItem` working, so a group header is selectable like any other row.
+- `SelectedRow` is the selection authority; `ActiveSession` is it narrowed to a session.
+  Selecting a group header therefore makes `ActiveSession` null, and the existing
+  `UpdateVisibility()` hides every terminal while the shells keep running.
+- Collapsing the group of the shown session moves the selection to its header
+  (`RestoreSelection`). `ActiveSession` must be cleared explicitly there, because assigning
+  an already-selected header is a no-op that would otherwise leave a hidden session's
+  terminal on screen.
+- A row index is **not** a session index once groups exist. `SidebarDrop.Resolve()` converts
+  a drop position into `(group, Sessions index)`; `MainViewModel.ApplyDrop()` applies it with
+  `Move` plus a `GroupId` change. `GetInsertIndex` in the code-behind returns an
+  insert-before index (0…Count), unlike a `Move` target.
+- Adding into a collapsed group (via `+` or a drop) expands it first, so the action always
+  has a visible result.
 
 ### ContextMenu binding trick
 
@@ -337,6 +394,29 @@ A `Border` or `Panel` with `Background=null` does not receive mouse events. Alwa
 ### WPF Button ignores inline Background/Foreground
 
 `Button` renders through its `ControlTemplate` which uses `SystemColors`. Setting `Background`/`Foreground` inline is ignored. Use a custom `ControlTemplate` (see `GhostBtn`, `AccentBtn`, `TitleBarBtn`, `CloseTitleBarBtn` in `App.xaml`).
+
+### Menu separators ignore the implicit `Separator` style
+
+A `Separator` inside a `Menu` or `ContextMenu` does **not** pick up a
+`<Style TargetType="Separator">`. WPF applies the theme style keyed by
+`MenuItem.SeparatorStyleKey`, which wins, and whose template indents the rule to clear the
+icon gutter — so the line stops short of the left edge and keeps the theme colour. Style it
+with that key and replace the whole `Template`; setters alone do nothing:
+
+```xml
+<Style x:Key="{x:Static MenuItem.SeparatorStyleKey}" TargetType="Separator">
+    <Setter Property="Template">
+        <Setter.Value>
+            <ControlTemplate TargetType="Separator">
+                <Border Height="1" Margin="0,2" Background="{StaticResource SepBrush}"/>
+            </ControlTemplate>
+        </Setter.Value>
+    </Setter>
+</Style>
+```
+
+`SepBrush` (`#3C3C3C`) is deliberately subtle on the `#2D2D30` menu background — that is what
+the implicit style asks for, so the keyed style repeats it rather than inventing a colour.
 
 ### ContextMenu Background setter is ignored
 

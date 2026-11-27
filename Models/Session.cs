@@ -24,4 +24,11 @@ public class Session
     /// making restore look broken.
     /// </summary>
     public bool    HasCustomTitle   { get; set;  }
+
+    /// <summary>
+    /// Group this session belongs to, or null when it sits loose in the sidebar.
+    /// A dangling id (group no longer exists) is treated as ungrouped rather than
+    /// hiding the session — see <c>SidebarLayout.BuildRows</c>.
+    /// </summary>
+    public Guid?   GroupId          { get; set;  }
 }

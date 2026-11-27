@@ -20,11 +20,19 @@ public class WorkspaceState
 
     public List<Session> Sessions { get; set; } = new();
 
+    /// <summary>
+    /// Sidebar groups. Membership is not stored here — it is <see cref="Session.GroupId"/> —
+    /// so this list only carries each group's own state: title, collapsed or not, and order.
+    /// </summary>
+    public List<SessionGroup> Groups { get; set; } = new();
+
     /// <summary>Which session was on screen, so the right one is selected after restore.</summary>
     public Guid? ActiveSessionId { get; set; }
 
     /// <summary>
     /// True when there is nothing worth restoring, so the app starts as it always did.
+    /// Groups alone do not count: without sessions there is nothing to put in them, and
+    /// restoring empty groups over a fresh session would be more surprising than useful.
     /// Computed, never stored — without JsonIgnore it would be written into the file as a
     /// field that means nothing on the way back in.
     /// </summary>

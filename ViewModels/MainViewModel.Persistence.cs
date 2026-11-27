@@ -13,11 +13,16 @@ namespace BetterTerminal.ViewModels;
 /// </summary>
 public partial class MainViewModel
 {
-    /// <summary>Snapshot of everything worth keeping across launches.</summary>
+    /// <summary>
+    /// Snapshot of everything worth keeping across launches. Group order comes from the
+    /// position in <see cref="Groups"/>, which is the only source of ordering while running;
+    /// <c>SessionGroup.Order</c> exists so it survives the round trip.
+    /// </summary>
     public WorkspaceState ToState() => new()
     {
         Version         = WorkspaceState.CurrentVersion,
         Sessions        = Sessions.Select(s => s.ToModel()).ToList(),
+        Groups          = Groups.Select((g, index) => g.ToModel(index)).ToList(),
         ActiveSessionId = ActiveSession?.Id,
     };
 
@@ -34,6 +39,12 @@ public partial class MainViewModel
         if (state is null || state.IsEmpty) return;
 
         Sessions.Clear();
+        Groups.Clear();
+
+        // Groups go in first: a session's GroupId only resolves against groups that already
+        // exist, and a dangling id would render the session as ungrouped.
+        foreach (var group in state.Groups.OrderBy(g => g.Order))
+            Groups.Add(new SessionGroupViewModel(group));
 
         foreach (var session in state.Sessions)
         {

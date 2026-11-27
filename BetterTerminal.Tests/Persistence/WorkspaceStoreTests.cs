@@ -171,19 +171,39 @@ public class WorkspaceStoreTests : IDisposable
     [Fact]
     public void UnknownMembersAreIgnored_SoNewerFilesStillLoad()
     {
-        // What a later build with, say, groups would write.
+        // Fields a later build might add, which this one knows nothing about.
         Directory.CreateDirectory(_dir);
         File.WriteAllText(_path, """
             {
               "version": 1,
-              "sessions": [ { "title": "t", "shell": "cmd.exe", "groupId": "x", "colour": "red" } ],
-              "groups": [ { "title": "Work" } ]
+              "theme": "solarized",
+              "sessions": [ { "title": "t", "shell": "cmd.exe", "colour": "red", "fontSize": 14 } ]
             }
             """);
 
         var loaded = WorkspaceStore.Load(_path);
 
         Assert.Equal("t", Assert.Single(loaded.Sessions).Title);
+    }
+
+    [Fact]
+    public void MalformedKnownField_DegradesToEmptyStateRatherThanThrowing()
+    {
+        // A known field with a value that cannot be parsed — e.g. a hand-edited groupId — makes
+        // the whole document unreadable. That is the same degradation as any other corruption:
+        // no saved state, file kept as .bad, app starts normally.
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(_path, """
+            {
+              "version": 1,
+              "sessions": [ { "title": "t", "shell": "cmd.exe", "groupId": "not-a-guid" } ]
+            }
+            """);
+
+        var loaded = WorkspaceStore.Load(_path);
+
+        Assert.True(loaded.IsEmpty);
+        Assert.True(File.Exists(_path + ".bad"));
     }
 
     [Fact]
