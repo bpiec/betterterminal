@@ -29,7 +29,7 @@ dotnet test
 
 Test project: `BetterTerminal.Tests/` (separate `.csproj`, excluded from the main project's SDK glob via `<Compile Remove="BetterTerminal.Tests\**\*"/>`).
 
-54 tests total — all must pass before merging.
+140 tests total — all must pass before merging.
 
 ---
 
@@ -47,11 +47,15 @@ BetterTerminal/
 ├── Models/
 │   └── Session.cs                  — plain record: Id (Guid), Title, Shell, WorkingDirectory
 ├── ViewModels/
-│   ├── MainViewModel.cs            — Sessions (ObservableCollection), ActiveSession,
-│   │                                 AddSession / CloseSession / RequestRename commands
-│   └── SessionViewModel.cs         — Title ([ObservableProperty]), IsActive, ToModel()
+│   ├── MainViewModel.cs            — Sessions, Groups, SidebarRows, SelectedRow/ActiveSession,
+│   │                                 session + group commands, ApplyDrop
+│   ├── SessionViewModel.cs         — Title ([ObservableProperty]), IsActive, GroupId, ToModel()
+│   ├── SessionGroupViewModel.cs    — Title, IsExpanded, SessionCount, HasActivity
+│   ├── SidebarLayout.cs            — BuildRows(): groups + sessions → flat row list
+│   └── SidebarDrop.cs              — Resolve(): drop row index → (group, Sessions index)
 ├── Views/
-│   └── RenameDialog.xaml/.cs       — SizeToContent=Height modal; IsDefault/IsCancel buttons
+│   ├── RenameDialog.xaml/.cs       — SizeToContent=Height modal; IsDefault/IsCancel buttons
+│   └── ConfirmDialog.xaml/.cs      — dark MessageBox stand-in; ConfirmDialog.Ask(...)
 ├── Services/
 │   ├── OscTitleParser.cs           — ParseOscTitle(): extracts OSC 0/2 titles, handles fragmentation
 │   ├── ShellLocator.cs             — Resolve(): pwsh → powershell.exe → cmd.exe
@@ -59,11 +63,15 @@ BetterTerminal/
 ├── Persistence/                    — empty (M3 not yet implemented)
 ├── Controls/                       — empty (future)
 └── BetterTerminal.Tests/
-    ├── ViewModels/MainViewModelTests.cs      — 14 tests
+    ├── ViewModels/MainViewModelTests.cs      — 15 tests
     ├── ViewModels/SessionViewModelTests.cs   — 9 tests
     ├── Services/OscTitleParserTests.cs        — 17 tests
     ├── Services/ShellLocatorTests.cs         — 4 tests
-    └── Services/TerminalThemeFactoryTests.cs — 9 tests
+    ├── Services/TerminalThemeFactoryTests.cs — 9 tests
+    ├── Services/TerminalHistoryServiceTests.cs — 21 tests
+    ├── ViewModels/SidebarLayoutTests.cs      — 12 tests
+    ├── ViewModels/SidebarDropTests.cs        — 14 tests
+    └── ViewModels/MainViewModelGroupTests.cs — 39 tests
 ```
 
 ---
@@ -114,6 +122,35 @@ private void AddSession() { ... }
 ```
 
 Partial class required. `AllowUnsafeBlocks=true` in csproj for source generators.
+
+### Session groups
+
+The sidebar groups sessions, and the whole design is shaped by one rule: **`Sessions` stays
+flat and complete**, because that collection is what `OnSessionsChanged` uses to create and
+tear down ConPTY terminals. Group membership is therefore a single `Guid? GroupId` on the
+session — moving a session between groups changes one property, so nothing is ever removed
+from `Sessions` and no shell dies.
+
+- `SidebarLayout.BuildRows()` flattens `Groups` + `Sessions` into `SidebarRows`: groups first
+  (each header followed by its members), then ungrouped sessions. A collapsed group
+  contributes its header only; a session with a stale `GroupId` renders as ungrouped so it
+  can never become invisible.
+- Rows are the **existing view-model instances**, not wrappers, and the ListBox picks a
+  template per type (`DataTemplate DataType=...` in `ListBox.Resources`). That keeps
+  `ListBox.SelectedItem` working, so a group header is selectable like any other row.
+- `SelectedRow` is the selection authority; `ActiveSession` is it narrowed to a session.
+  Selecting a group header therefore makes `ActiveSession` null, and the existing
+  `UpdateVisibility()` hides every terminal while the shells keep running.
+- Collapsing the group of the shown session moves the selection to its header
+  (`RestoreSelection`). `ActiveSession` must be cleared explicitly there, because assigning
+  an already-selected header is a no-op that would otherwise leave a hidden session's
+  terminal on screen.
+- A row index is **not** a session index once groups exist. `SidebarDrop.Resolve()` converts
+  a drop position into `(group, Sessions index)`; `MainViewModel.ApplyDrop()` applies it with
+  `Move` plus a `GroupId` change. `GetInsertIndex` in the code-behind returns an
+  insert-before index (0…Count), unlike a `Move` target.
+- Adding into a collapsed group (via `+` or a drop) expands it first, so the action always
+  has a visible result.
 
 ### ContextMenu binding trick
 

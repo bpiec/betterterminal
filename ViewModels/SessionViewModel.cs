@@ -30,6 +30,14 @@ public partial class SessionViewModel : ObservableObject
     [ObservableProperty]
     private Guid? _groupId;
 
+    /// <summary>
+    /// True when this session is drawn inside a group, so the sidebar indents its row.
+    /// Maintained by <c>MainViewModel</c> rather than derived from <see cref="GroupId"/>,
+    /// because a stale id means "ungrouped" and only the owner knows which groups exist.
+    /// </summary>
+    [ObservableProperty]
+    private bool _isGrouped;
+
     public Guid   Id    { get; }
     public string Shell { get; }
 

@@ -205,6 +205,35 @@ public partial class MainViewModel : ObservableObject
     /// <summary>Takes a session out of its group, leaving it loose in the sidebar.</summary>
     public void UngroupSession(SessionViewModel? session) => MoveSessionToGroup(session, null);
 
+    /// <summary>Command form of <see cref="UngroupSession"/>, for the session context menu.</summary>
+    [RelayCommand]
+    private void Ungroup(SessionViewModel? session) => UngroupSession(session);
+
+    /// <summary>
+    /// Applies a drag-and-drop: puts <paramref name="session"/> in the target group and
+    /// reorders <see cref="Sessions"/> so the sidebar shows it at the dropped position.
+    /// Nothing is removed from <see cref="Sessions"/>, so the shell keeps running.
+    /// </summary>
+    public void ApplyDrop(SessionViewModel? session, SidebarDrop.Target target)
+    {
+        if (session is null || !Sessions.Contains(session)) return;
+
+        var group = target.GroupId is { } id ? Groups.FirstOrDefault(g => g.Id == id) : null;
+        if (target.GroupId is not null && group is null) return;   // group vanished mid-drag
+
+        // Dropping into a collapsed group would make the session disappear, so open it —
+        // same rule as "+" adding into a collapsed group.
+        if (group is not null)
+            group.IsExpanded = true;
+
+        session.GroupId = group?.Id;
+
+        int from = Sessions.IndexOf(session);
+        int to   = Math.Clamp(target.SessionIndex, 0, Sessions.Count - 1);
+        if (from != to)
+            Sessions.Move(from, to);
+    }
+
     /// <summary>Sessions belonging to <paramref name="group"/>, in sidebar order.</summary>
     public List<SessionViewModel> SessionsIn(SessionGroupViewModel group)
         => Sessions.Where(s => s.GroupId == group.Id).ToList();
@@ -256,8 +285,15 @@ public partial class MainViewModel : ObservableObject
         SelectedRow = null;
     }
 
-    private void RefreshGroupStats()
+    /// <summary>
+    /// Recomputes everything derived from membership: each group's badge counts and
+    /// activity, and each session's indent flag.
+    /// </summary>
+    private void RefreshDerivedState()
     {
+        foreach (var session in Sessions)
+            session.IsGrouped = SidebarLayout.IsGrouped(session, Groups);
+
         foreach (var group in Groups)
         {
             int  count    = 0;
@@ -291,7 +327,7 @@ public partial class MainViewModel : ObservableObject
                 session.PropertyChanged += OnSessionPropertyChanged;
 
         RebuildRows();
-        RefreshGroupStats();
+        RefreshDerivedState();
     }
 
     private void OnGroupsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -305,7 +341,7 @@ public partial class MainViewModel : ObservableObject
                 group.PropertyChanged += OnGroupPropertyChanged;
 
         RebuildRows();
-        RefreshGroupStats();
+        RefreshDerivedState();
     }
 
     private void OnSessionPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -314,11 +350,11 @@ public partial class MainViewModel : ObservableObject
         {
             case nameof(SessionViewModel.GroupId):
                 RebuildRows();
-                RefreshGroupStats();
+                RefreshDerivedState();
                 break;
 
             case nameof(SessionViewModel.IsActive):
-                RefreshGroupStats();
+                RefreshDerivedState();
                 break;
         }
     }

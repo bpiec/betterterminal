@@ -14,6 +14,9 @@
         <SolidColorBrush x:Key="SepBrush"     Color="#3C3C3C"/>
         <SolidColorBrush x:Key="InputBgBrush" Color="#2D2D30"/>
 
+        <!-- ── Converters ────────────────────────────────────────────── -->
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility"/>
+
         <!-- ── Ghost button (transparent, highlights on hover) ───── -->
         <Style x:Key="GhostBtn" TargetType="Button">
             <Setter Property="Background"       Value="Transparent"/>
