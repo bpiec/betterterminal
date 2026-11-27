@@ -257,6 +257,29 @@ A `Border` or `Panel` with `Background=null` does not receive mouse events. Alwa
 
 `Button` renders through its `ControlTemplate` which uses `SystemColors`. Setting `Background`/`Foreground` inline is ignored. Use a custom `ControlTemplate` (see `GhostBtn`, `AccentBtn`, `TitleBarBtn`, `CloseTitleBarBtn` in `App.xaml`).
 
+### Menu separators ignore the implicit `Separator` style
+
+A `Separator` inside a `Menu` or `ContextMenu` does **not** pick up a
+`<Style TargetType="Separator">`. WPF applies the theme style keyed by
+`MenuItem.SeparatorStyleKey`, which wins, and whose template indents the rule to clear the
+icon gutter — so the line stops short of the left edge and keeps the theme colour. Style it
+with that key and replace the whole `Template`; setters alone do nothing:
+
+```xml
+<Style x:Key="{x:Static MenuItem.SeparatorStyleKey}" TargetType="Separator">
+    <Setter Property="Template">
+        <Setter.Value>
+            <ControlTemplate TargetType="Separator">
+                <Border Height="1" Margin="0,2" Background="{StaticResource SepBrush}"/>
+            </ControlTemplate>
+        </Setter.Value>
+    </Setter>
+</Style>
+```
+
+`SepBrush` (`#3C3C3C`) is deliberately subtle on the `#2D2D30` menu background — that is what
+the implicit style asks for, so the keyed style repeats it rather than inventing a colour.
+
 ### ContextMenu Background setter is ignored
 
 The OS wraps `ContextMenu` in its own chrome, so `Background` property setters have no effect. The full `ControlTemplate` must be replaced (see `App.xaml` ContextMenu style).
