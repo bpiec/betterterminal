@@ -29,7 +29,12 @@ dotnet test
 
 Test project: `BetterTerminal.Tests/` (separate `.csproj`, excluded from the main project's SDK glob via `<Compile Remove="BetterTerminal.Tests\**\*"/>`).
 
-267 tests total — all must pass before merging.
+279 tests total — all must pass before merging.
+
+```powershell
+# Single test class / namespace
+dotnet test --filter "FullyQualifiedName~WindowPlacementServiceTests"
+```
 
 ---
 
@@ -70,7 +75,8 @@ BetterTerminal/
 │   ├── ShellProcessInspector.cs    — GetWorkingDirectory(): reads a shell process's cwd from its PEB
 │   ├── ShellCommandLine.cs         — Build(): shell + working directory → command line
 │   ├── ShellLocator.cs             — Resolve(): pwsh → powershell.exe → cmd.exe
-│   └── TerminalThemeFactory.cs     — CreateDark(): Campbell colour scheme for EasyTerminalControl
+│   ├── TerminalThemeFactory.cs     — CreateDark(): Campbell colour scheme for EasyTerminalControl
+│   └── WindowPlacementService.cs   — MaximizedPlacement(): work-area geometry for WM_GETMINMAXINFO
 ├── Persistence/
 │   ├── WorkspaceState.cs           — root DTO written to workspace.json
 │   └── WorkspaceStore.cs           — Load/Save, %APPDATA% path, atomic write
@@ -78,21 +84,22 @@ BetterTerminal/
 └── BetterTerminal.Tests/
     ├── ViewModels/MainViewModelTests.cs      — 15 tests
     ├── ViewModels/SessionViewModelTests.cs   — 9 tests
-    ├── ViewModels/MainViewModelPersistenceTests.cs — 16 tests
-    ├── ViewModels/MainViewModelGroupPersistenceTests.cs — 14 tests
+    ├── ViewModels/MainViewModelPersistenceTests.cs — 15 tests
+    ├── ViewModels/MainViewModelGroupPersistenceTests.cs — 13 tests
+    ├── ViewModels/MainViewModelGroupTests.cs — 48 tests
+    ├── ViewModels/SidebarLayoutTests.cs      — 12 tests
+    ├── ViewModels/SidebarDropTests.cs        — 14 tests
     ├── Services/OscTitleParserTests.cs        — 17 tests
-    ├── Services/ShellProcessInspectorTests.cs — 13 tests
-    ├── Services/ShellIntegrationTests.cs     — 7 tests (spawn real shells)
     ├── Services/OscCwdParserTests.cs         — 25 tests
     ├── Services/OscBufferingTests.cs         — 7 tests
+    ├── Services/ShellIntegrationTests.cs     — 7 tests (spawn real shells)
+    ├── Services/ShellProcessInspectorTests.cs — 13 tests
     ├── Services/ShellCommandLineTests.cs     — 18 tests
     ├── Services/ShellLocatorTests.cs         — 8 tests
     ├── Services/TerminalHistoryServiceTests.cs — 21 tests
     ├── Services/TerminalThemeFactoryTests.cs — 9 tests
-    ├── Persistence/WorkspaceStoreTests.cs    — 16 tests
-    ├── ViewModels/SidebarLayoutTests.cs      — 12 tests
-    ├── ViewModels/SidebarDropTests.cs        — 14 tests
-    └── ViewModels/MainViewModelGroupTests.cs — 48 tests
+    ├── Services/WindowPlacementServiceTests.cs — 12 tests
+    └── Persistence/WorkspaceStoreTests.cs    — 16 tests
 ```
 
 ---
@@ -482,6 +489,27 @@ SourceInitialized += (_, _) =>
     DwmSetWindowAttribute(hwnd, 33, ref preference, sizeof(int));
 };
 ```
+
+### Borderless maximize covers the taskbar
+
+`WindowStyle="None"` leaves Windows no frame to subtract, so the default maximized size is the
+monitor's entire pixel rectangle — on top of the taskbar. `MainWindow.OnWindowMessage` (an
+`HwndSource` hook added in `SourceInitialized`) answers `WM_GETMINMAXINFO` with the work area
+from `GetMonitorInfo` instead, which fixes every maximize path at once: the title-bar button,
+double-click, Win+Up, drag-to-top and Aero Snap.
+
+Two constraints on that handler:
+
+- It overwrites **only** `ptMaxSize` and `ptMaxPosition`, and leaves `handled` as `false`.
+  WPF's own `WM_GETMINMAXINFO` handling is what enforces `MinWidth` / `MinHeight` via
+  `ptMinTrackSize`; claiming the message silently breaks the window's minimum size.
+- `ptMaxPosition` is **monitor-relative**, not screen-relative — hence the
+  `work.Left - monitor.Left` arithmetic in `WindowPlacementService`. Without it, a bottom
+  taskbar still works while a left/top one, or a secondary monitor with negative
+  coordinates, places the window wrong.
+
+The geometry lives in `Services/WindowPlacementService.MaximizedPlacement` so it is testable
+without an HWND; the code-behind only marshals `MINMAXINFO`.
 
 ---
 
