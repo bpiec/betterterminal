@@ -29,7 +29,7 @@ dotnet test
 
 Test project: `BetterTerminal.Tests/` (separate `.csproj`, excluded from the main project's SDK glob via `<Compile Remove="BetterTerminal.Tests\**\*"/>`).
 
-279 tests total — all must pass before merging.
+299 tests total — all must pass before merging.
 
 ```powershell
 # Single test class / namespace
@@ -75,6 +75,8 @@ BetterTerminal/
 │   ├── ShellProcessInspector.cs    — GetWorkingDirectory(): reads a shell process's cwd from its PEB
 │   ├── ShellCommandLine.cs         — Build(): shell + working directory → command line
 │   ├── ShellLocator.cs             — Resolve(): pwsh → powershell.exe → cmd.exe
+│   ├── TerminalHistoryService.cs   — scrollback buffer per session
+│   ├── TerminalShortcuts.cs        — Resolve(): key + modifiers → Ctrl+C / Ctrl+V / Tab, AltGr-aware
 │   ├── TerminalThemeFactory.cs     — CreateDark(): Campbell colour scheme for EasyTerminalControl
 │   └── WindowPlacementService.cs   — MaximizedPlacement(): work-area geometry for WM_GETMINMAXINFO
 ├── Persistence/
@@ -97,6 +99,7 @@ BetterTerminal/
     ├── Services/ShellCommandLineTests.cs     — 18 tests
     ├── Services/ShellLocatorTests.cs         — 8 tests
     ├── Services/TerminalHistoryServiceTests.cs — 21 tests
+    ├── Services/TerminalShortcutsTests.cs    — 20 tests
     ├── Services/TerminalThemeFactoryTests.cs — 9 tests
     ├── Services/WindowPlacementServiceTests.cs — 12 tests
     └── Persistence/WorkspaceStoreTests.cs    — 16 tests
@@ -476,6 +479,29 @@ pick up `.ico` files as resources automatically, so without it the runtime load 
 at every size rather than rendering text — at 16 px a glyph smears, and text would depend on
 the installed font. It **must** run under `powershell.exe`: `System.Drawing` left the shared
 framework in .NET 7+, so `Add-Type -AssemblyName System.Drawing` fails under `pwsh`.
+### AltGr is Ctrl+Alt, so a bare Ctrl check steals characters
+
+Windows has no AltGr key. On every layout that uses one — Polish, German, French, nearly
+everything outside the US — the keyboard reports AltGr as **left Ctrl plus right Alt**. A
+handler that asks only `GetKeyState(VK_CONTROL)` therefore cannot tell AltGr+C from Ctrl+C,
+and typing a character fires a shortcut: on a Polish layout AltGr+C is `ć`, and it sent an
+interrupt to the shell, or silently replaced the clipboard when text happened to be selected.
+
+`TerminalShortcuts.Resolve` discounts the Ctrl bit while the right Alt is down:
+
+```csharp
+bool ctrl = ctrlDown && !rightAltDown;
+```
+
+Only the **right** Alt is excluded; excluding both would break Ctrl+C for anyone resting a
+thumb on the left one. The unavoidable cost is that a deliberate Ctrl+RightAlt+C stops
+counting as Ctrl+C — it is the same key state AltGr produces, and Windows cannot distinguish
+them either.
+
+The decision table lives in `Services/TerminalShortcuts.cs` rather than the code-behind
+because key state reaches the app through a `ComponentDispatcher` hook, which no test can
+drive. The view reads the key state and performs the result; the service decides what the
+press means.
 
 ### DWM rounded corners
 

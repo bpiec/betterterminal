@@ -328,52 +328,53 @@ public partial class MainWindow : Window
         if (!_terminals.TryGetValue(session.Id, out var term)) return;
 
         const int WM_KEYDOWN = 0x0100;
-        const int VK_TAB     = 0x09;
-        const int VK_C       = 0x43;
-        const int VK_V       = 0x56;
-        const int VK_SHIFT   = 0x10;
-        const int VK_CONTROL = 0x11;
 
         if (msg.message != WM_KEYDOWN) return;
 
-        int  vk        = (int)msg.wParam;
-        bool ctrlDown  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-        bool shiftDown = (GetKeyState(VK_SHIFT)   & 0x8000) != 0;
+        static bool IsDown(int vk) => (GetKeyState(vk) & 0x8000) != 0;
 
-        if (vk == VK_TAB && !ctrlDown && _anyTerminalHasFocus)
+        var shortcut = TerminalShortcuts.Resolve(
+            virtualKey:        (int)msg.wParam,
+            ctrlDown:          IsDown(TerminalShortcuts.VkControl),
+            shiftDown:         IsDown(TerminalShortcuts.VkShift),
+            rightAltDown:      IsDown(TerminalShortcuts.VkRightAlt),
+            terminalHasFocus:  _anyTerminalHasFocus,
+            // Paste deliberately does not require _anyTerminalHasFocus: WPF's
+            // GotKeyboardFocus on an HwndHost child can be unreliable, so the guard is
+            // instead that no WPF text input (rename dialog, etc.) currently has focus.
+            textInputHasFocus: Keyboard.FocusedElement is TextBox);
+
+        switch (shortcut)
         {
-            term.ConPTYTerm?.WriteToTerm("\t");
-            handled = true;
-        }
-        else if (ctrlDown && vk == VK_C && Keyboard.FocusedElement is not TextBox)
-        {
-            var selected = term.Terminal?.GetSelectedText();
-            if (!string.IsNullOrEmpty(selected))
-            {
-                // Selection exists → copy to clipboard.
-                Clipboard.SetText(selected);
+            case TerminalShortcut.ForwardTab:
+                term.ConPTYTerm?.WriteToTerm("\t");
                 handled = true;
-            }
-            else if (!shiftDown)
-            {
-                // No selection, no Shift → send interrupt (ETX).
-                term.ConPTYTerm?.WriteToTerm("\x03");
-                handled = true;
-            }
-            // Ctrl+Shift+C with no selection → no-op.
-        }
-        else if (ctrlDown && vk == VK_V && Keyboard.FocusedElement is not TextBox)
-        {
-            // Ctrl+V → paste clipboard text into the terminal.
-            // Deliberately does not require _anyTerminalHasFocus: WPF's GotKeyboardFocus
-            // on an HwndHost child can be unreliable, so we guard instead by ensuring no
-            // WPF text input (rename dialog, etc.) currently has focus.
-            var text = Clipboard.GetText();
-            if (!string.IsNullOrEmpty(text))
-            {
-                term.ConPTYTerm?.WriteToTerm(text);
-                handled = true;
-            }
+                break;
+
+            case TerminalShortcut.CopyOrInterrupt:
+            case TerminalShortcut.CopyOnly:
+                var selected = term.Terminal?.GetSelectedText();
+                if (!string.IsNullOrEmpty(selected))
+                {
+                    Clipboard.SetText(selected);
+                    handled = true;
+                }
+                else if (shortcut == TerminalShortcut.CopyOrInterrupt)
+                {
+                    // No selection -> send interrupt (ETX).
+                    term.ConPTYTerm?.WriteToTerm("\x03");
+                    handled = true;
+                }
+                break;
+
+            case TerminalShortcut.Paste:
+                var text = Clipboard.GetText();
+                if (!string.IsNullOrEmpty(text))
+                {
+                    term.ConPTYTerm?.WriteToTerm(text);
+                    handled = true;
+                }
+                break;
         }
     }
 
