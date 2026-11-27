@@ -456,14 +456,10 @@
                 (its sessions keep running in the background) or everything is closed.
                 Declared first so the terminals added in code-behind sit above it.
             -->
-            <TextBlock HorizontalAlignment="Center"
-                       VerticalAlignment="Center"
-                       Foreground="{StaticResource DimBrush}"
-                       FontSize="12"
-                       TextAlignment="Center"
-                       Text="No session selected&#x0a;Pick a terminal in the sidebar, or press New Session">
-                <TextBlock.Style>
-                    <Style TargetType="TextBlock">
+            <StackPanel HorizontalAlignment="Center"
+                        VerticalAlignment="Center">
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
                         <Setter Property="Visibility" Value="Collapsed"/>
                         <Style.Triggers>
                             <DataTrigger Binding="{Binding ActiveSession}" Value="{x:Null}">
@@ -471,8 +467,18 @@
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>
-                </TextBlock.Style>
-            </TextBlock>
+                </StackPanel.Style>
+
+                <TextBlock Text="{Binding EmptyStateHeading}"
+                           HorizontalAlignment="Center"
+                           Foreground="{StaticResource TextBrush}"
+                           FontSize="15"/>
+                <TextBlock Text="{Binding EmptyStateDetail}"
+                           HorizontalAlignment="Center"
+                           Margin="0,7,0,0"
+                           Foreground="{StaticResource DimBrush}"
+                           FontSize="12"/>
+            </StackPanel>
         </Grid>
     </Grid>
 </Window>

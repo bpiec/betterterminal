@@ -378,6 +378,119 @@ public class MainViewModelGroupTests
         Assert.Null(vm.ActiveSession);
     }
 
+    // ── Empty-state message ─────────────────────────────────────────────
+
+    [Fact]
+    public void EmptyState_WithASessionShown_IsIrrelevantButStillSensible()
+    {
+        var vm = new MainViewModel();   // one session, selected
+
+        Assert.NotNull(vm.ActiveSession);           // message is hidden in this state
+        Assert.Equal("No session selected", vm.EmptyStateHeading);
+    }
+
+    [Fact]
+    public void EmptyState_NothingSelected_AsksForAPick()
+    {
+        var vm = new MainViewModel();
+
+        vm.SelectedRow = null;
+
+        Assert.Equal("No session selected", vm.EmptyStateHeading);
+        Assert.Contains("sidebar", vm.EmptyStateDetail);
+    }
+
+    [Fact]
+    public void EmptyState_NoSessionsAtAll_OffersNewSession()
+    {
+        var vm = new MainViewModel();
+
+        vm.CloseSessionCommand.Execute(vm.Sessions[0]);
+
+        Assert.Empty(vm.Sessions);
+        Assert.Equal("No sessions", vm.EmptyStateHeading);
+        Assert.Contains("New Session", vm.EmptyStateDetail);
+    }
+
+    [Fact]
+    public void EmptyState_SelectedGroup_NamesItAndCountsItsSessions()
+    {
+        var vm = new MainViewModel();
+        vm.AddSessionCommand.Execute(null);
+        vm.CreateGroupCommand.Execute(null);
+        var group = vm.Groups[0];
+        vm.MoveSessionToGroup(vm.Sessions[0], group);
+        vm.MoveSessionToGroup(vm.Sessions[1], group);
+
+        vm.SelectedRow = group;
+
+        Assert.Equal(group.Title, vm.EmptyStateHeading);
+        Assert.Contains("2 sessions", vm.EmptyStateDetail);
+    }
+
+    [Fact]
+    public void EmptyState_SelectedGroup_UsesSingularForOneSession()
+    {
+        var vm = new MainViewModel();
+        vm.CreateGroupFromSessionCommand.Execute(vm.Sessions[0]);
+
+        vm.SelectedRow = vm.Groups[0];
+
+        Assert.Contains("1 session ", vm.EmptyStateDetail);
+        Assert.DoesNotContain("1 sessions", vm.EmptyStateDetail);
+    }
+
+    [Fact]
+    public void EmptyState_CollapsedGroup_SaysSessionsAreStillRunning()
+    {
+        var vm = new MainViewModel();
+        vm.CreateGroupFromSessionCommand.Execute(vm.Sessions[0]);
+        var group = vm.Groups[0];
+        vm.SelectedRow = vm.Sessions[0];
+
+        vm.ToggleGroupCommand.Execute(group);   // collapse → header gets selected
+
+        Assert.Same(group, vm.SelectedRow);
+        Assert.Contains("still running", vm.EmptyStateDetail);
+    }
+
+    [Fact]
+    public void EmptyState_EmptyGroup_PointsAtNewSession()
+    {
+        var vm = new MainViewModel();
+        vm.CreateGroupCommand.Execute(null);
+
+        vm.SelectedRow = vm.Groups[0];
+
+        Assert.Contains("Empty group", vm.EmptyStateDetail);
+    }
+
+    [Fact]
+    public void EmptyState_FollowsAGroupRename()
+    {
+        var vm = new MainViewModel();
+        vm.CreateGroupCommand.Execute(null);
+        var group = vm.Groups[0];
+        vm.SelectedRow = group;
+
+        group.Title = "Deploys";
+
+        Assert.Equal("Deploys", vm.EmptyStateHeading);
+    }
+
+    [Fact]
+    public void EmptyState_FollowsMembershipChanges()
+    {
+        var vm = new MainViewModel();
+        vm.CreateGroupCommand.Execute(null);
+        var group = vm.Groups[0];
+        vm.SelectedRow = group;
+
+        vm.MoveSessionToGroup(vm.Sessions[0], group);
+
+        Assert.Contains("1 session ", vm.EmptyStateDetail);
+    }
+
     // ── Group stats ─────────────────────────────────────────────────────
 
     [Fact]

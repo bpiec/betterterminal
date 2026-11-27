@@ -29,7 +29,7 @@ dotnet test
 
 Test project: `BetterTerminal.Tests/` (separate `.csproj`, excluded from the main project's SDK glob via `<Compile Remove="BetterTerminal.Tests\**\*"/>`).
 
-140 tests total — all must pass before merging.
+149 tests total — all must pass before merging.
 
 ---
 
@@ -71,7 +71,7 @@ BetterTerminal/
     ├── Services/TerminalHistoryServiceTests.cs — 21 tests
     ├── ViewModels/SidebarLayoutTests.cs      — 12 tests
     ├── ViewModels/SidebarDropTests.cs        — 14 tests
-    └── ViewModels/MainViewModelGroupTests.cs — 39 tests
+    └── ViewModels/MainViewModelGroupTests.cs — 48 tests
 ```
 
 ---

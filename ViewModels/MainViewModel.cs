@@ -46,6 +46,18 @@ public partial class MainViewModel : ObservableObject
     /// <summary>What the sidebar renders: headers and sessions flattened by <see cref="SidebarLayout"/>.</summary>
     public ObservableCollection<object> SidebarRows { get; } = new();
 
+    /// <summary>
+    /// Headline for the terminal area while <see cref="ActiveSession"/> is null. Selecting a
+    /// group header is a normal state now, not an error, so the message says which group and
+    /// what is still running inside it.
+    /// </summary>
+    [ObservableProperty]
+    private string _emptyStateHeading = "";
+
+    /// <summary>Second line of the same message.</summary>
+    [ObservableProperty]
+    private string _emptyStateDetail = "";
+
     /// <summary>The view shows its rename dialog and writes the new title back.</summary>
     public event Action<SessionViewModel>? RenameRequested;
 
@@ -259,6 +271,7 @@ public partial class MainViewModel : ObservableObject
             SidebarRows.Add(row);
 
         RestoreSelection(previous);
+        RefreshEmptyState();
     }
 
     /// <summary>
@@ -309,7 +322,42 @@ public partial class MainViewModel : ObservableObject
             group.SessionCount = count;
             group.HasActivity  = activity;
         }
+
+        RefreshEmptyState();   // the message quotes those counts
     }
+
+    /// <summary>
+    /// Rebuilds the message shown while no terminal is on screen. Three distinct states:
+    /// a selected group (whose sessions are alive but not displayed), nothing left at all,
+    /// and sessions existing but none picked.
+    /// </summary>
+    private void RefreshEmptyState()
+    {
+        if (SelectedRow is SessionGroupViewModel group)
+        {
+            int count = group.SessionCount;
+
+            EmptyStateHeading = group.Title;
+            EmptyStateDetail  = count == 0
+                ? "Empty group — New Session starts one in here."
+                : group.IsExpanded
+                    ? $"{count} session{Plural(count)} in this group — pick one in the sidebar."
+                    : $"{count} session{Plural(count)} still running, collapsed out of sight.";
+            return;
+        }
+
+        if (Sessions.Count == 0)
+        {
+            EmptyStateHeading = "No sessions";
+            EmptyStateDetail  = "Press New Session to start one.";
+            return;
+        }
+
+        EmptyStateHeading = "No session selected";
+        EmptyStateDetail  = "Pick a terminal in the sidebar.";
+    }
+
+    private static string Plural(int count) => count == 1 ? "" : "s";
 
     private SessionGroupViewModel? GroupOf(SessionViewModel session)
         => session.GroupId is { } id ? Groups.FirstOrDefault(g => g.Id == id) : null;
@@ -363,12 +411,19 @@ public partial class MainViewModel : ObservableObject
     {
         if (e.PropertyName == nameof(SessionGroupViewModel.IsExpanded))
             RebuildRows();
+
+        // A rename or a collapse of the *selected* group changes what the empty state says.
+        if (ReferenceEquals(sender, SelectedRow))
+            RefreshEmptyState();
     }
 
     // ── Selection plumbing ──────────────────────────────────────────────
 
     partial void OnSelectedRowChanged(object? value)
-        => ActiveSession = value as SessionViewModel;
+    {
+        ActiveSession = value as SessionViewModel;
+        RefreshEmptyState();
+    }
 
     partial void OnActiveSessionChanged(SessionViewModel? value)
     {
