@@ -12,7 +12,16 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- Tell ConPTY package to copy OpenConsole.exe for x64 host -->
     <ConptyRequiresx64Host>true</ConptyRequiresx64Host>
+    <!-- Icon of the .exe itself (Explorer, shortcuts). The window icon is set separately
+         in MainWindow.xaml — one does not imply the other. -->
+    <ApplicationIcon>Assets\betterterminal.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <!-- Also embedded as a resource so Window.Icon can load it at runtime for the taskbar
+       and Alt+Tab; ApplicationIcon alone only affects the executable's own icon. -->
+  <ItemGroup>
+    <Resource Include="Assets\betterterminal.ico" />
+  </ItemGroup>
 
   <!-- Exclude test project from this project's compile glob -->
   <ItemGroup>
