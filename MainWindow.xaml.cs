@@ -25,6 +25,9 @@ public partial class MainWindow : Window
     private static extern short GetKeyState(int nVirtKey);
 
     [DllImport("user32.dll")]
+    private static extern IntPtr SetFocus(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -71,9 +74,6 @@ public partial class MainWindow : Window
     private SessionViewModel? _draggedSession;
     private Point             _dragStartPoint;
     private FrameworkElement? _dragSourceContainer;
-
-    // True while a terminal's hosted Win32 HWND has keyboard focus.
-    private bool _anyTerminalHasFocus;
 
     public MainWindow()
     {
@@ -125,6 +125,11 @@ public partial class MainWindow : Window
         ComponentDispatcher.ThreadPreprocessMessage += OnThreadPreprocessMessage;
         Closed += (_, _) => ComponentDispatcher.ThreadPreprocessMessage -= OnThreadPreprocessMessage;
 
+        // Covers both "focus the terminal at startup" and "focus the terminal when the window
+        // is returned to with Alt+Tab": the first activation arrives when the window is shown,
+        // which is after this constructor, so focusing here would be too early to stick.
+        Activated += (_, _) => FocusActiveTerminal();
+
         DataContext = _vm;
     }
 
@@ -149,17 +154,18 @@ public partial class MainWindow : Window
             Visibility                 = Visibility.Hidden,
         };
 
-        // Track whether any terminal HWND has Win32 focus, so we know when to
-        // forward Tab in OnThreadPreprocessMessage.
-        term.GotKeyboardFocus  += (_, _) => _anyTerminalHasFocus = true;
-        term.LostKeyboardFocus += (_, _) =>
-            _anyTerminalHasFocus = _terminals.Values.Any(t => t.IsKeyboardFocusWithin);
-
         _terminals[session.Id] = term;
         TerminalHost.Children.Add(term);
 
         term.Loaded += (_, _) =>
         {
+            // UpdateVisibility already tried to focus this terminal if it is the active one,
+            // but a freshly attached control has no hosted HWND yet, so Win32 focus had
+            // nowhere to go. By Loaded it does. This is what puts the cursor in a session
+            // created with "+", and in the session restored at startup.
+            if (ReferenceEquals(_vm.ActiveSession, session))
+                FocusActiveTerminal();
+
             if (term.ConPTYTerm is not { } pty) return;
             pty.InterceptOutputToUITerminal = (ref Span<char> output) =>
             {
@@ -290,6 +296,60 @@ public partial class MainWindow : Window
         var activeId = _vm.ActiveSession?.Id;
         foreach (var (id, term) in _terminals)
             term.Visibility = id == activeId ? Visibility.Visible : Visibility.Hidden;
+
+        FocusActiveTerminal();
+    }
+
+    /// <summary>
+    /// Puts keyboard focus on the shown terminal, which is where every key is meant to go.
+    ///
+    /// This is the mechanism behind "every keystroke reaches the shell", and it is deliberately
+    /// not done by forwarding keys: once the hosted console window holds Win32 focus, Windows
+    /// delivers each message to it directly, so dead keys, IME composition, AltGr characters,
+    /// key repeat and the VT encoding of arrows and function keys all keep working. Forwarding
+    /// them by hand would mean reimplementing that translation, and the first casualties would
+    /// be the AltGr characters on every layout outside the US.
+    ///
+    /// Both calls are deliberate. <c>Focus()</c> moves WPF's keyboard focus to the host
+    /// element, and <c>SetFocus</c> pushes Win32 focus into the hosted HWND, because an
+    /// <see cref="System.Windows.Interop.HwndHost"/> does not reliably propagate the first on
+    /// its own - the same unreliability that made the old <c>_anyTerminalHasFocus</c> flag
+    /// unusable as a guard for Tab.
+    ///
+    /// Does nothing when no session is shown. That is a reachable state, not a guard against
+    /// the impossible: a selected group header leaves <c>ActiveSession</c> null with every
+    /// shell still running, and closing the last session empties the collection.
+    /// </summary>
+    private void FocusActiveTerminal()
+    {
+        if (_vm.ActiveSession is not { } session) return;
+        if (!_terminals.TryGetValue(session.Id, out var term)) return;
+        if (term.Visibility != Visibility.Visible) return;
+
+        term.Focus();
+
+        if (HostedWindow(term) is { Handle: var hwnd } && hwnd != IntPtr.Zero)
+            SetFocus(hwnd);
+    }
+
+    /// <summary>
+    /// Finds the hosted Win32 window inside a terminal control by walking the visual tree.
+    ///
+    /// <see cref="EasyTerminalControl"/> composes an
+    /// <see cref="System.Windows.Interop.HwndHost"/> rather than deriving from one, so it
+    /// exposes no <c>Handle</c> of its own - and that handle is exactly what Win32 focus has
+    /// to land on, since WPF focus stops at the host element.
+    /// </summary>
+    private static HwndHost? HostedWindow(DependencyObject root)
+    {
+        if (root is HwndHost host) return host;
+
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+            if (HostedWindow(VisualTreeHelper.GetChild(root, i)) is { } found)
+                return found;
+
+        return null;
     }
 
     // ── Collection / property change handlers ───────────────────────────
@@ -324,9 +384,10 @@ public partial class MainWindow : Window
     private void OnThreadPreprocessMessage(ref MSG msg, ref bool handled)
     {
         if (handled || !IsActive) return;
-        if (_vm.ActiveSession is not { } session) return;
-        if (!_terminals.TryGetValue(session.Id, out var term)) return;
 
+        // WM_KEYDOWN only, and that exclusion is load-bearing: every Alt combination arrives
+        // as WM_SYSKEYDOWN (0x0104) instead, so Alt+F4, Alt+Space and Alt+Enter are never
+        // seen here and keep belonging to Windows. Widening this filter would swallow them.
         const int WM_KEYDOWN = 0x0100;
 
         if (msg.message != WM_KEYDOWN) return;
@@ -338,11 +399,33 @@ public partial class MainWindow : Window
             ctrlDown:          IsDown(TerminalShortcuts.VkControl),
             shiftDown:         IsDown(TerminalShortcuts.VkShift),
             rightAltDown:      IsDown(TerminalShortcuts.VkRightAlt),
-            terminalHasFocus:  _anyTerminalHasFocus,
-            // Paste deliberately does not require _anyTerminalHasFocus: WPF's
-            // GotKeyboardFocus on an HwndHost child can be unreliable, so the guard is
-            // instead that no WPF text input (rename dialog, etc.) currently has focus.
+            // The guard is that no WPF text input (rename dialog, etc.) has focus. Terminal
+            // focus is deliberately not consulted: WPF's GotKeyboardFocus on an HwndHost child
+            // is unreliable, and these keys belong to the shell regardless of what WPF thinks.
             textInputHasFocus: Keyboard.FocusedElement is TextBox);
+
+        // Cycling sessions is resolved before the active terminal is looked up, because it is
+        // the one shortcut that must work when no terminal is on screen: with a group header
+        // selected there is no active session, and Ctrl+Tab is the way out of that state from
+        // the keyboard.
+        switch (shortcut)
+        {
+            case TerminalShortcut.None:
+                return;
+
+            case TerminalShortcut.NextSession:
+                _vm.CycleSession(1);
+                handled = true;
+                return;
+
+            case TerminalShortcut.PreviousSession:
+                _vm.CycleSession(-1);
+                handled = true;
+                return;
+        }
+
+        if (_vm.ActiveSession is not { } session) return;
+        if (!_terminals.TryGetValue(session.Id, out var term)) return;
 
         switch (shortcut)
         {
@@ -464,6 +547,15 @@ public partial class MainWindow : Window
         _draggedSession = (e.OriginalSource as FrameworkElement)?.DataContext as SessionViewModel;
     }
 
+    /// <summary>
+    /// Returns focus to the terminal after a click in the sidebar. Selecting a *different*
+    /// session already refocuses through <see cref="UpdateVisibility"/>, but clicking the row
+    /// that is already shown changes nothing in the view-model, so without this the sidebar
+    /// would quietly keep focus and the next keystroke would go to the ListBox.
+    /// </summary>
+    private void SessionList_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        => FocusActiveTerminal();
+
     private void SessionList_PreviewMouseMove(object sender, MouseEventArgs e)
     {
         if (e.LeftButton != MouseButtonState.Pressed || _draggedSession is null) return;
@@ -515,6 +607,10 @@ public partial class MainWindow : Window
         _vm.ApplyDrop(_draggedSession, target);
 
         _draggedSession = null;
+
+        // DoDragDrop swallows the mouse-up, so SessionList_PreviewMouseLeftButtonUp never
+        // runs for a drag and the sidebar would keep focus after a reorder.
+        FocusActiveTerminal();
     }
 
     private void SessionList_DragLeave(object sender, DragEventArgs e)
@@ -573,6 +669,10 @@ public partial class MainWindow : Window
             // choice is persisted — otherwise a restored name is lost on the next startup.
             session.HasCustomTitle = true;
         }
+
+        // The dialog took focus away from the terminal; without this, closing it leaves focus
+        // on whatever WPF element opened it.
+        FocusActiveTerminal();
     }
 
     private void OnGroupRenameRequested(SessionGroupViewModel group)
@@ -580,6 +680,8 @@ public partial class MainWindow : Window
         var dialog = new RenameDialog(group.Title) { Owner = this, Title = "Rename Group" };
         if (dialog.ShowDialog() == true && dialog.NewName is not null)
             group.Title = dialog.NewName;
+
+        FocusActiveTerminal();
     }
 
     /// <summary>

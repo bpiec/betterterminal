@@ -145,6 +145,42 @@ public partial class MainViewModel : ObservableObject
             RenameRequested?.Invoke(session);
     }
 
+    /// <summary>
+    /// Moves to the next session in <see cref="Sessions"/> order, or the previous one when
+    /// <paramref name="delta"/> is negative, wrapping at both ends. This is what Ctrl+Tab
+    /// does, and it is the only way to change sessions from the keyboard now that Tab is
+    /// forwarded to the shell.
+    ///
+    /// Two cases decide the shape of this method:
+    ///
+    /// It cycles <see cref="Sessions"/> rather than the visible rows, so a session can never
+    /// be unreachable from the keyboard just because somebody collapsed its group. That means
+    /// it may land on a session with no row of its own, and
+    /// <see cref="SelectSession"/> would then fall back to selecting the group header — which
+    /// shows no terminal at all. So a collapsed group is opened first, exactly as "+" does.
+    ///
+    /// A null <see cref="ActiveSession"/> (a group header is selected, or nothing is) has no
+    /// position to step from, so the walk starts at whichever end the direction implies
+    /// instead of skipping the first session.
+    /// </summary>
+    public void CycleSession(int delta)
+    {
+        if (Sessions.Count == 0 || delta == 0) return;
+
+        int current = ActiveSession is { } active ? Sessions.IndexOf(active) : -1;
+
+        int next = current < 0
+            ? (delta > 0 ? 0 : Sessions.Count - 1)
+            : (((current + delta) % Sessions.Count) + Sessions.Count) % Sessions.Count;
+
+        var target = Sessions[next];
+
+        if (GroupOf(target) is { IsExpanded: false } group)
+            group.IsExpanded = true;
+
+        SelectSession(target);
+    }
+
     // ── Group commands ──────────────────────────────────────────────────
 
     /// <summary>Creates an empty group at the end of the list (sidebar button).</summary>

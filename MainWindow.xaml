@@ -79,12 +79,14 @@
                 <Button Style="{StaticResource TitleBarBtn}"
                         FontSize="12"
                         Content="─"
+                        Focusable="False"
                         ToolTip="Minimise"
                         Click="MinimizeButton_Click"/>
 
                 <!-- Maximise / Restore — content toggles via trigger -->
                 <Button FontSize="10"
                         ToolTip="Maximise / Restore"
+                        Focusable="False"
                         Click="MaximizeButton_Click">
                     <Button.Style>
                         <Style TargetType="Button" BasedOn="{StaticResource TitleBarBtn}">
@@ -104,6 +106,7 @@
                 <Button Style="{StaticResource CloseTitleBarBtn}"
                         FontSize="11"
                         Content="✕"
+                        Focusable="False"
                         ToolTip="Close"
                         Click="CloseButton_Click"/>
             </StackPanel>
@@ -121,11 +124,26 @@
                 <RowDefinition Height="Auto"/>   <!-- new-session btn -->
             </Grid.RowDefinitions>
 
-            <!-- Session list -->
+            <!--
+                Session list.
+
+                IsTextSearchEnabled="False" is a bug fix, not a preference. ItemsControl
+                type-ahead is on by default, and with no DisplayMemberPath or
+                TextSearch.TextPath it matches typed text against each item's ToString() -
+                which here is the view-model's type name, so every row shares the prefix
+                "BetterTerminal.ViewModels.Session...". Any letter therefore matched row 0,
+                and BuildRows puts groups first: pressing a letter (or Esc, which arrives as
+                a TextInput of \u001b) jumped the selection to the first group header, blanking
+                the terminal area. TextSearch.TextPath="Title" would also work - both row
+                types have a Title - but letter-jumping in the sidebar is not wanted here,
+                since keys belong to the shell.
+            -->
             <ListBox x:Name="SessionList"
                      Grid.Row="0"
                      AllowDrop="True"
+                     IsTextSearchEnabled="False"
                      PreviewMouseLeftButtonDown="SessionList_PreviewMouseLeftButtonDown"
+                     PreviewMouseLeftButtonUp="SessionList_PreviewMouseLeftButtonUp"
                      PreviewMouseMove="SessionList_PreviewMouseMove"
                      DragOver="SessionList_DragOver"
                      Drop="SessionList_Drop"
@@ -251,6 +269,7 @@
                                     <Button x:Name="CloseBtn"
                                             Content="✕"
                                             FontSize="10"
+                                            Focusable="False"
                                             Width="18" Height="18"
                                             Padding="0"
                                             Style="{StaticResource GhostBtn}"
@@ -332,6 +351,7 @@
                                 <Button x:Name="Chevron"
                                         Grid.Column="0"
                                         Content="▾"
+                                        Focusable="False"
                                         FontSize="9"
                                         Width="18" Height="18"
                                         Padding="0"
@@ -409,6 +429,7 @@
             <!-- Clear-history button -->
             <Button Grid.Row="1"
                     Content="🗑  Clear History"
+                    Focusable="False"
                     Height="36"
                     FontSize="12"
                     Style="{StaticResource GhostBtn}"
@@ -419,6 +440,7 @@
             <!-- New-group button -->
             <Button Grid.Row="2"
                     Content="🗂  New Group"
+                    Focusable="False"
                     Height="36"
                     FontSize="12"
                     Style="{StaticResource GhostBtn}"
@@ -430,6 +452,7 @@
             <!-- New-session button -->
             <Button Grid.Row="3"
                     Content="＋  New Session"
+                    Focusable="False"
                     Height="40"
                     FontSize="12"
                     Style="{StaticResource GhostBtn}"
