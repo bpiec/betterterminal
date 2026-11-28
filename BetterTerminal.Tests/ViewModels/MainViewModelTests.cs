@@ -33,6 +33,154 @@ public class MainViewModelTests
         Assert.Equal("Terminal 1", vm.Sessions[0].Title);
     }
 
+    // ── CycleSession (Ctrl+Tab) ─────────────────────────────────────────
+
+    private static MainViewModel WithSessions(int count)
+    {
+        var vm = new MainViewModel();           // starts with one
+        for (int i = 1; i < count; i++)
+            vm.AddSessionCommand.Execute(null);
+        return vm;
+    }
+
+    [Fact]
+    public void CycleSession_Forward_MovesToTheNextSession()
+    {
+        var vm = WithSessions(3);
+        vm.SelectedRow = vm.Sessions[0];
+
+        vm.CycleSession(1);
+
+        Assert.Same(vm.Sessions[1], vm.ActiveSession);
+    }
+
+    [Fact]
+    public void CycleSession_Backward_MovesToThePreviousSession()
+    {
+        var vm = WithSessions(3);
+        vm.SelectedRow = vm.Sessions[2];
+
+        vm.CycleSession(-1);
+
+        Assert.Same(vm.Sessions[1], vm.ActiveSession);
+    }
+
+    [Fact]
+    public void CycleSession_Forward_WrapsPastTheLastSession()
+    {
+        var vm = WithSessions(3);
+        vm.SelectedRow = vm.Sessions[2];
+
+        vm.CycleSession(1);
+
+        Assert.Same(vm.Sessions[0], vm.ActiveSession);
+    }
+
+    [Fact]
+    public void CycleSession_Backward_WrapsPastTheFirstSession()
+    {
+        var vm = WithSessions(3);
+        vm.SelectedRow = vm.Sessions[0];
+
+        vm.CycleSession(-1);
+
+        Assert.Same(vm.Sessions[2], vm.ActiveSession);
+    }
+
+    [Fact]
+    public void CycleSession_WithASingleSession_StaysOnIt()
+    {
+        var vm = WithSessions(1);
+
+        vm.CycleSession(1);
+
+        Assert.Same(vm.Sessions[0], vm.ActiveSession);
+    }
+
+    [Fact]
+    public void CycleSession_WithNoSessionsAtAll_DoesNothing()
+    {
+        var vm = WithSessions(1);
+        vm.CloseSessionCommand.Execute(vm.Sessions[0]);
+        Assert.Empty(vm.Sessions);
+
+        vm.CycleSession(1);
+
+        Assert.Null(vm.ActiveSession);
+    }
+
+    [Fact]
+    public void CycleSession_WithZeroDelta_DoesNothing()
+    {
+        var vm = WithSessions(3);
+        vm.SelectedRow = vm.Sessions[1];
+
+        vm.CycleSession(0);
+
+        Assert.Same(vm.Sessions[1], vm.ActiveSession);
+    }
+
+    [Fact]
+    public void CycleSession_FromAGroupHeader_Forward_StartsAtTheFirstSession()
+    {
+        // A selected header means ActiveSession is null -- there is no position to step from,
+        // so the walk starts at the end the direction implies rather than skipping a session.
+        var vm = WithSessions(3);
+        vm.CreateGroupCommand.Execute(null);
+        vm.SelectedRow = vm.Groups[0];
+        Assert.Null(vm.ActiveSession);
+
+        vm.CycleSession(1);
+
+        Assert.Same(vm.Sessions[0], vm.ActiveSession);
+    }
+
+    [Fact]
+    public void CycleSession_FromAGroupHeader_Backward_StartsAtTheLastSession()
+    {
+        var vm = WithSessions(3);
+        vm.CreateGroupCommand.Execute(null);
+        vm.SelectedRow = vm.Groups[0];
+
+        vm.CycleSession(-1);
+
+        Assert.Same(vm.Sessions[2], vm.ActiveSession);
+    }
+
+    [Fact]
+    public void CycleSession_OpensACollapsedGroupRatherThanLandingOnItsHeader()
+    {
+        // Cycling walks Sessions, not the visible rows, so no session is unreachable from the
+        // keyboard. A session inside a collapsed group has no row of its own, and selecting it
+        // would otherwise fall back to the header -- which shows no terminal at all.
+        var vm = WithSessions(2);
+        vm.CreateGroupCommand.Execute(null);
+        var group = vm.Groups[0];
+        vm.MoveSessionToGroup(vm.Sessions[1], group);
+        group.IsExpanded = false;
+
+        vm.SelectedRow = vm.Sessions[0];
+        vm.CycleSession(1);
+
+        Assert.True(group.IsExpanded);
+        Assert.Same(vm.Sessions[1], vm.ActiveSession);
+        Assert.Same(vm.Sessions[1], vm.SelectedRow);
+    }
+
+    [Fact]
+    public void CycleSession_NeverAddsOrRemovesSessions()
+    {
+        // The invariant the whole sidebar design rests on: Sessions drives ConPTY terminal
+        // lifetime, so anything that merely changes what is shown must not touch it.
+        var vm = WithSessions(3);
+        var before = vm.Sessions.ToList();
+
+        for (int i = 0; i < 5; i++) vm.CycleSession(1);
+        for (int i = 0; i < 5; i++) vm.CycleSession(-1);
+
+        Assert.Equal(before, vm.Sessions);
+    }
+
     // ── AddSession ──────────────────────────────────────────────────────
 
     [Fact]

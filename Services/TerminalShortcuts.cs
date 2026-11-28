@@ -9,6 +9,12 @@ public enum TerminalShortcut
     /// <summary>Write a tab into the shell instead of moving WPF focus.</summary>
     ForwardTab,
 
+    /// <summary>Show the next session. Tab's navigation role, moved onto Ctrl+Tab.</summary>
+    NextSession,
+
+    /// <summary>Show the previous session.</summary>
+    PreviousSession,
+
     /// <summary>Copy the selection, or send an interrupt when there is none.</summary>
     CopyOrInterrupt,
 
@@ -40,14 +46,12 @@ public static class TerminalShortcuts
     /// <param name="ctrlDown">Either Ctrl key is down — <b>including</b> the one AltGr fakes.</param>
     /// <param name="shiftDown">Either Shift key is down.</param>
     /// <param name="rightAltDown">The right Alt key is down, which on many layouts means AltGr.</param>
-    /// <param name="terminalHasFocus">Keyboard focus is inside a terminal control.</param>
     /// <param name="textInputHasFocus">A WPF text box has focus — a dialog is taking input.</param>
     public static TerminalShortcut Resolve(
         int  virtualKey,
         bool ctrlDown,
         bool shiftDown,
         bool rightAltDown,
-        bool terminalHasFocus,
         bool textInputHasFocus)
     {
         // Windows has no AltGr key. On layouts that use one — Polish, German, French and most
@@ -62,11 +66,24 @@ public static class TerminalShortcuts
         // cannot distinguish them either.
         bool ctrl = ctrlDown && !rightAltDown;
 
-        // Tab is claimed whenever a terminal has focus: WPF would otherwise move focus out of
-        // the HwndHost. Ctrl+Tab is left alone. AltGr+Tab is a plain Tab, since the Ctrl bit
-        // there is an artefact of the layout rather than a key the user pressed.
+        // Tab belongs to the shell, unconditionally. It used to be claimed only while a
+        // terminal held focus, but focus inside an HwndHost cannot be tracked reliably -- the
+        // same reason paste never trusted it -- so every path that left focus on the sidebar
+        // or a button turned Tab back into WPF focus traversal. The terminal is the only
+        // thing in this window that wants a Tab, so there is nothing to arbitrate.
+        //
+        // Ctrl+Tab is the replacement for the traversal that is being taken away: it cycles
+        // sessions. AltGr+Tab stays a plain Tab, because the Ctrl bit there belongs to the
+        // layout rather than to a key the user pressed.
         if (virtualKey == VkTab)
-            return !ctrl && terminalHasFocus ? TerminalShortcut.ForwardTab : TerminalShortcut.None;
+        {
+            if (textInputHasFocus) return TerminalShortcut.None;
+
+            if (ctrl)
+                return shiftDown ? TerminalShortcut.PreviousSession : TerminalShortcut.NextSession;
+
+            return TerminalShortcut.ForwardTab;
+        }
 
         if (!ctrl || textInputHasFocus) return TerminalShortcut.None;
 

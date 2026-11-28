@@ -4,26 +4,30 @@ using Xunit;
 namespace BetterTerminal.Tests.Services;
 
 /// <summary>
-/// The modifier arithmetic behind Ctrl+C, Ctrl+V and Tab forwarding.
+/// The modifier arithmetic behind Ctrl+C, Ctrl+V, Tab forwarding and Ctrl+Tab.
 ///
 /// Mostly a guard against one bug: Windows reports AltGr as left Ctrl plus right Alt, so on
 /// every layout that has an AltGr key -- Polish, German, French, almost everything outside
 /// the US -- a plain "is Ctrl down" test mistakes typing a character for pressing a shortcut.
 /// Nothing in the test suite could have caught that before, because the key state only
 /// reaches the app through an HwndSource hook.
+///
+/// Tab is now forwarded unconditionally rather than only while a terminal held focus, and
+/// Ctrl+Tab took over the session switching that WPF's focus traversal used to provide. That
+/// makes the AltGr cases sharper, not weaker: AltGr+Tab must stay a plain Tab, because
+/// reading its Ctrl bit at face value would switch sessions while somebody types.
 /// </summary>
 public class TerminalShortcutsTests
 {
-    // Named arguments throughout: the signature is six flags and a positional call would be
+    // Named arguments throughout: the signature is five flags and a positional call would be
     // unreadable in exactly the place where a swapped pair is the bug being tested for.
     private static TerminalShortcut Resolve(
         int  key,
         bool ctrl              = false,
         bool shift             = false,
         bool rightAlt          = false,
-        bool terminalHasFocus  = true,
         bool textInputHasFocus = false)
-        => TerminalShortcuts.Resolve(key, ctrl, shift, rightAlt, terminalHasFocus, textInputHasFocus);
+        => TerminalShortcuts.Resolve(key, ctrl, shift, rightAlt, textInputHasFocus);
 
     // -- Ctrl shortcuts --------------------------------------------------
 
@@ -93,25 +97,32 @@ public class TerminalShortcutsTests
         => Assert.Equal(TerminalShortcut.ForwardTab, Resolve(TerminalShortcuts.VkTab));
 
     [Fact]
-    public void Tab_IsLeftToWpfWhenNoTerminalHasFocus()
-        => Assert.Equal(TerminalShortcut.None,
-                        Resolve(TerminalShortcuts.VkTab, terminalHasFocus: false));
+    public void ShiftTab_IsStillForwarded()
+        => Assert.Equal(TerminalShortcut.ForwardTab, Resolve(TerminalShortcuts.VkTab, shift: true));
 
     [Fact]
-    public void CtrlTab_IsLeftAlone()
-        => Assert.Equal(TerminalShortcut.None, Resolve(TerminalShortcuts.VkTab, ctrl: true));
+    public void CtrlTab_SelectsTheNextSession()
+        => Assert.Equal(TerminalShortcut.NextSession,
+                        Resolve(TerminalShortcuts.VkTab, ctrl: true));
+
+    [Fact]
+    public void CtrlShiftTab_SelectsThePreviousSession()
+        => Assert.Equal(TerminalShortcut.PreviousSession,
+                        Resolve(TerminalShortcuts.VkTab, ctrl: true, shift: true));
 
     [Fact]
     public void AltGrTab_IsAPlainTab()
     {
-        // The Ctrl bit here belongs to the layout, not to a key the user pressed.
+        // The Ctrl bit here belongs to the layout, not to a key the user pressed -- so this
+        // must not switch sessions.
         Assert.Equal(TerminalShortcut.ForwardTab,
                      Resolve(TerminalShortcuts.VkTab, ctrl: true, rightAlt: true));
     }
 
     [Fact]
-    public void ShiftTab_IsStillForwarded()
-        => Assert.Equal(TerminalShortcut.ForwardTab, Resolve(TerminalShortcuts.VkTab, shift: true));
+    public void AltGrShiftTab_IsAPlainTab()
+        => Assert.Equal(TerminalShortcut.ForwardTab,
+                        Resolve(TerminalShortcuts.VkTab, ctrl: true, shift: true, rightAlt: true));
 
     // -- Dialog focus -----------------------------------------------------
 
@@ -129,13 +140,18 @@ public class TerminalShortcutsTests
                         Resolve(TerminalShortcuts.VkV, ctrl: true, textInputHasFocus: true));
 
     [Fact]
-    public void Tab_IsNotDivertedByTextInputFocus_OnlyByTerminalFocus()
+    public void Tab_IsLeftToATextBox()
     {
-        // terminalHasFocus already answers this one: a focused text box means no terminal has
-        // focus, so the two guards cannot disagree in practice.
+        // This guard used to be redundant, because Tab was gated on terminal focus as well.
+        // It is now the only thing keeping Tab out of the rename dialog's text box.
         Assert.Equal(TerminalShortcut.None,
-                     Resolve(TerminalShortcuts.VkTab, terminalHasFocus: false, textInputHasFocus: true));
+                     Resolve(TerminalShortcuts.VkTab, textInputHasFocus: true));
     }
+
+    [Fact]
+    public void CtrlTab_IsLeftToATextBox()
+        => Assert.Equal(TerminalShortcut.None,
+                        Resolve(TerminalShortcuts.VkTab, ctrl: true, textInputHasFocus: true));
 
     // -- Virtual-key codes ------------------------------------------------
 

@@ -29,7 +29,7 @@ dotnet test
 
 Test project: `BetterTerminal.Tests/` (separate `.csproj`, excluded from the main project's SDK glob via `<Compile Remove="BetterTerminal.Tests\**\*"/>`).
 
-299 tests total — all must pass before merging.
+312 tests total — all must pass before merging.
 
 ```powershell
 # Single test class / namespace
@@ -76,7 +76,8 @@ BetterTerminal/
 │   ├── ShellCommandLine.cs         — Build(): shell + working directory → command line
 │   ├── ShellLocator.cs             — Resolve(): pwsh → powershell.exe → cmd.exe
 │   ├── TerminalHistoryService.cs   — scrollback buffer per session
-│   ├── TerminalShortcuts.cs        — Resolve(): key + modifiers → Ctrl+C / Ctrl+V / Tab, AltGr-aware
+│   ├── TerminalShortcuts.cs        — Resolve(): key + modifiers → Ctrl+C / Ctrl+V / Tab /
+│   │                                 Ctrl+Tab, AltGr-aware
 │   ├── TerminalThemeFactory.cs     — CreateDark(): Campbell colour scheme for EasyTerminalControl
 │   └── WindowPlacementService.cs   — MaximizedPlacement(): work-area geometry for WM_GETMINMAXINFO
 ├── Persistence/
@@ -84,7 +85,7 @@ BetterTerminal/
 │   └── WorkspaceStore.cs           — Load/Save, %APPDATA% path, atomic write
 ├── Controls/                       — empty (future)
 └── BetterTerminal.Tests/
-    ├── ViewModels/MainViewModelTests.cs      — 15 tests
+    ├── ViewModels/MainViewModelTests.cs      — 26 tests
     ├── ViewModels/SessionViewModelTests.cs   — 9 tests
     ├── ViewModels/MainViewModelPersistenceTests.cs — 15 tests
     ├── ViewModels/MainViewModelGroupPersistenceTests.cs — 13 tests
@@ -99,7 +100,7 @@ BetterTerminal/
     ├── Services/ShellCommandLineTests.cs     — 18 tests
     ├── Services/ShellLocatorTests.cs         — 8 tests
     ├── Services/TerminalHistoryServiceTests.cs — 21 tests
-    ├── Services/TerminalShortcutsTests.cs    — 20 tests
+    ├── Services/TerminalShortcutsTests.cs    — 22 tests
     ├── Services/TerminalThemeFactoryTests.cs — 9 tests
     ├── Services/WindowPlacementServiceTests.cs — 12 tests
     └── Persistence/WorkspaceStoreTests.cs    — 16 tests
@@ -323,23 +324,56 @@ The sidebar ContextMenu is defined on a `Border` inside a `DataTemplate`. To rea
 </Border>
 ```
 
-### Tab key forwarding
+### The terminal owns the keyboard
 
-WPF's HwndHost intercepts Tab at Win32 level before `PreviewKeyDown`. Fix:
+Every key belongs to the shell. That is achieved by **focus**, not by forwarding, and the
+distinction is the whole design:
+
+- `MainWindow.FocusActiveTerminal()` puts Win32 focus on the hosted console window. Once it
+  is there, Windows delivers every key message to it directly, so dead keys, IME composition,
+  AltGr characters, key repeat and the VT encoding of arrows and function keys all keep
+  working for free.
+- Forwarding keys through `WriteToTerm` would mean reimplementing that whole translation
+  layer, and the first casualties would be the AltGr characters on every layout outside the
+  US. So `OnThreadPreprocessMessage` forwards only what WPF would otherwise steal: Tab,
+  Ctrl+C / Ctrl+Shift+C, Ctrl+V, and Ctrl+Tab.
+
+`FocusActiveTerminal` is called from everywhere focus can drift: `UpdateVisibility` (session
+switched), `Window.Activated` (startup and Alt+Tab back into the window), `term.Loaded` (a
+brand-new control has no HWND yet when `UpdateVisibility` first tries), a mouse-up in the
+sidebar (clicking the row already shown changes nothing in the view-model, so nothing else
+would refocus), `SessionList_Drop` (a drag swallows the mouse-up) and after either rename
+dialog closes.
+
+`EasyTerminalControl` **composes** an `HwndHost` instead of deriving from one, so it has no
+`Handle` property — `MainWindow.HostedWindow()` walks the visual tree to find it. `Focus()`
+alone is not enough: WPF focus stops at the host element, so the Win32 `SetFocus` on the
+hosted HWND is the half that actually matters.
+
+Two consequences worth stating out loud:
+
+- **The sidebar is no longer keyboard-navigable.** Focus returns to the terminal as soon as a
+  row is clicked, so arrows never reach the ListBox. `Ctrl+Tab` / `Ctrl+Shift+Tab` →
+  `MainViewModel.CycleSession(±1)` is the only way to change sessions from the keyboard. It
+  walks `Sessions` rather than the visible rows, so a session is never unreachable because
+  its group is collapsed — and it expands a collapsed group before selecting into it, because
+  `SelectSession` would otherwise fall back to the group header and show no terminal at all.
+- **Chrome buttons carry `Focusable="False"`** (title bar, `+ New Session`, `New Group`,
+  `Clear History`, the row `✕`, the group chevron). A focused button would turn the next Space
+  or Enter into a click on it. The dialog buttons keep their focusability, which is why this
+  is set per button in `MainWindow.xaml` and not on the shared styles in `App.xaml`.
+
+Tab still needs the Win32-level hook even with focus working, because WPF's `HwndHost`
+tab-traversal runs before `PreviewKeyDown`:
 
 ```csharp
 ComponentDispatcher.ThreadPreprocessMessage += OnThreadPreprocessMessage;
-
-void OnThreadPreprocessMessage(ref MSG msg, ref bool handled)
-{
-    if (handled || !_anyTerminalHasFocus || !IsActive) return;
-    if (msg.message == WM_KEYDOWN && (int)msg.wParam == VK_TAB)
-    {
-        term.ConPTYTerm?.WriteToTerm("\t");
-        handled = true;
-    }
-}
 ```
+
+It used to be gated on a `_anyTerminalHasFocus` flag fed by `GotKeyboardFocus`. That flag is
+gone: focus inside an `HwndHost` cannot be tracked reliably (the same reason paste never
+trusted it), so every path that left focus on the sidebar or a button turned Tab back into
+WPF focus traversal.
 
 ### OSC title parsing
 
@@ -502,6 +536,41 @@ The decision table lives in `Services/TerminalShortcuts.cs` rather than the code
 because key state reaches the app through a `ComponentDispatcher` hook, which no test can
 drive. The view reads the key state and performs the result; the service decides what the
 press means.
+
+### Alt combinations are WM_SYSKEYDOWN, which is what protects Alt+F4
+
+`OnThreadPreprocessMessage` filters on `msg.message != WM_KEYDOWN` (`0x0100`) and returns.
+That exclusion is load-bearing rather than incidental: **every** Alt combination arrives as
+`WM_SYSKEYDOWN` (`0x0104`) instead, so Alt+F4, Alt+Space and Alt+Enter are never seen by the
+hook and keep belonging to Windows. Widening the filter to catch "all keys" would swallow
+them — and since the terminal owns the keyboard through focus, there is no reason to.
+
+The sequences Windows reserves never reach the app at all, so nothing here can break them:
+Alt+Tab, Alt+Shift+Tab, Alt+Esc, Ctrl+Esc, Ctrl+Shift+Esc, Ctrl+Alt+Del, every `Win+*`
+combination and PrintScreen. This is why **Alt+Tab cannot be an app shortcut** — the shell
+consumes it before any window sees a `WM_KEYDOWN`, which is why session switching is
+Ctrl+Tab.
+
+### ListBox type-ahead matches `ToString()`, not what is on screen
+
+`ItemsControl.IsTextSearchEnabled` defaults to **true**. With no `DisplayMemberPath` and no
+`TextSearch.TextPath`, WPF matches typed text against each item's `ToString()` — and the
+sidebar's items are raw view-models, so every row's text is its type name:
+
+```
+BetterTerminal.ViewModels.SessionGroupViewModel
+BetterTerminal.ViewModels.SessionViewModel
+```
+
+Every row therefore shares the prefix `BetterTerminal.ViewModels.Session`, so any letter
+matched row 0 — and `SidebarLayout.BuildRows` puts groups first. The symptom: pressing a
+letter while the sidebar had focus jumped the selection to the first group header, which
+clears `ActiveSession` and blanks the terminal area. **Esc did it too**, because WPF delivers
+Esc as a `TextInput` whose text is `\u001b`.
+
+`SessionList` sets `IsTextSearchEnabled="False"`. `TextSearch.TextPath="Title"` would also
+have worked — both row types have a `Title` — but letter-jumping in the sidebar is not wanted
+when keys belong to the shell.
 
 ### DWM rounded corners
 
