@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -34,6 +34,10 @@ public partial class MainWindow : Window
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
 
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect lpRect);
+
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeRect { public int Left, Top, Right, Bottom; }
 
@@ -60,6 +64,10 @@ public partial class MainWindow : Window
     }
 
     private readonly MainViewModel _vm;
+
+    // Transient bottom-right notice. One instance, created on first use and reused: see
+    // ToastWindow for why it is a separate window and not an overlay.
+    private ToastWindow? _toast;
 
     // One terminal control per session, keyed by session Id.
     private readonly Dictionary<Guid, EasyTerminalControl> _terminals = new();
@@ -439,7 +447,18 @@ public partial class MainWindow : Window
                 var selected = term.Terminal?.GetSelectedText();
                 if (!string.IsNullOrEmpty(selected))
                 {
-                    Clipboard.SetText(selected);
+                    // A failed copy is swallowed rather than thrown: this runs inside the
+                    // message pump, where an exception kills the process (see
+                    // ClipboardAccess). The key stays handled either way — there was a
+                    // selection, so the press meant "copy", and falling through to the
+                    // interrupt below would send ETX to the shell instead.
+                    //
+                    // The notice appears only after WPF's own retry loop has given up, which
+                    // takes about a second and does not pump messages, so it reads as "the
+                    // window froze, then told me why".
+                    if (!ClipboardAccess.TrySetText(selected))
+                        ShowNotice("Clipboard is busy – nothing was copied.");
+
                     handled = true;
                 }
                 else if (shortcut == TerminalShortcut.CopyOrInterrupt)
@@ -451,7 +470,7 @@ public partial class MainWindow : Window
                 break;
 
             case TerminalShortcut.Paste:
-                var text = Clipboard.GetText();
+                var text = ClipboardAccess.TryGetText();
                 if (!string.IsNullOrEmpty(text))
                 {
                     term.ConPTYTerm?.WriteToTerm(text);
@@ -508,6 +527,66 @@ public partial class MainWindow : Window
         mmi.ptMaxPosition = new NativePoint { X = placement.X,     Y = placement.Y      };
         mmi.ptMaxSize     = new NativePoint { X = placement.Width, Y = placement.Height };
         Marshal.StructureToPtr(mmi, lParam, false);
+    }
+
+    // ── Transient notices ───────────────────────────────────────────────
+
+    /// <summary>
+    /// Slides a short notice into the bottom-right corner of the work area — above the clock
+    /// for the usual bottom taskbar — and lets it fade out on its own.
+    ///
+    /// This exists because the obvious alternatives do not work here. An overlay inside
+    /// <c>TerminalHost</c> would be invisible: the terminal is an <c>HwndHost</c>, and a
+    /// native child window paints over WPF content whatever <c>Panel.ZIndex</c> says. A
+    /// <c>MessageBox</c> would be worse than the problem it reports — it is modal, so the
+    /// keystroke that dismisses it is a keystroke taken away from the shell, and the next
+    /// characters of a half-typed command land on its OK button.
+    ///
+    /// Every failure path returns without a notice rather than throwing: this is reached from
+    /// the message-pump hook, where an exception would terminate the process.
+    /// </summary>
+    private void ShowNotice(string message)
+    {
+        const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
+
+        var hwnd = new WindowInteropHelper(this).Handle;
+
+        var monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if (monitor == IntPtr.Zero) return;
+
+        var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+        if (!GetMonitorInfo(monitor, ref info)) return;
+
+        var work = new WindowPlacementService.Bounds(
+            info.rcWork.Left, info.rcWork.Top, info.rcWork.Right, info.rcWork.Bottom);
+
+        // Anchor on this window, so the notice sits in the app's own corner and travels with
+        // it. GetWindowRect rather than Left/Top: for a maximized window WPF reports the
+        // position it will return to when restored, which would put the notice in the wrong
+        // corner in the most common window state of all.
+        //
+        // A minimized window is reported far off-screen, so it anchors on the work area
+        // instead. Reaching this at all would take a key press in a window that is not on
+        // screen, but the fallback costs one line.
+        var anchor = work;
+        if (WindowState != WindowState.Minimized && GetWindowRect(hwnd, out var rect))
+            anchor = new WindowPlacementService.Bounds(rect.Left, rect.Top, rect.Right, rect.Bottom);
+
+        var spot = WindowPlacementService.ToastPlacement(
+            anchor,
+            work,
+            ToastWindow.ToastWidth,
+            ToastWindow.ToastHeight,
+            ToastWindow.ToastMargin,
+            // GetWindowRect and GetMonitorInfo speak physical pixels, Window.Left/Top speak
+            // DIPs. With no app manifest this app is system-DPI-aware, so the main window's
+            // scale is the only scale there is.
+            VisualTreeHelper.GetDpi(this).DpiScaleX);
+
+        // Owner, so the notice closes with the main window: WPF's default ShutdownMode is
+        // OnLastWindowClose, and a visible notice would otherwise keep the process alive.
+        _toast ??= new ToastWindow { Owner = this };
+        _toast.Show(message, spot.X, spot.Y);
     }
 
     // ── Window controls ──────────────────────────────────────────────────

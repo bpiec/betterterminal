@@ -1,0 +1,55 @@
+<!--
+    A transient notice in the bottom-right corner of the work area.
+
+    Deliberately NOT the Windows notification system: this is about something that happened
+    half a second ago inside this app, it must not land in Action Center, and it must not
+    survive the app. It is also deliberately a separate Window rather than an overlay inside
+    MainWindow — the terminal is an HwndHost, and a native child window paints over WPF
+    content regardless of Panel.ZIndex, so any in-window overlay on top of the terminal would
+    simply be invisible.
+
+    ShowActivated="False" is the load-bearing attribute. Showing this window must not move
+    activation, or the shell loses the keyboard mid-command; ToastWindow.xaml.cs adds
+    WS_EX_NOACTIVATE on top so that even a click cannot activate it.
+-->
+<Window x:Class="BetterTerminal.Views.ToastWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="324" Height="56"
+        WindowStyle="None"
+        ResizeMode="NoResize"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        Topmost="True"
+        Opacity="0"
+        Focusable="False">
+
+    <Border CornerRadius="6"
+            Background="{StaticResource InputBgBrush}"
+            BorderBrush="{StaticResource SepBrush}"
+            BorderThickness="1">
+        <Grid Margin="14,0,14,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <TextBlock x:Name="Glyph"
+                       Grid.Column="0"
+                       Text="⚠"
+                       Margin="0,0,10,0"
+                       VerticalAlignment="Center"
+                       FontSize="14"
+                       Foreground="{StaticResource WarnBrush}"/>
+
+            <TextBlock x:Name="Message"
+                       Grid.Column="1"
+                       VerticalAlignment="Center"
+                       FontSize="12"
+                       TextTrimming="CharacterEllipsis"
+                       Foreground="{StaticResource TextBrush}"/>
+        </Grid>
+    </Border>
+</Window>

@@ -1,4 +1,4 @@
-<Application x:Class="BetterTerminal.App"
+﻿<Application x:Class="BetterTerminal.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Application.Resources>
@@ -13,6 +13,7 @@
         <SolidColorBrush x:Key="ActiveBrush"  Color="#37373D"/>
         <SolidColorBrush x:Key="SepBrush"     Color="#3C3C3C"/>
         <SolidColorBrush x:Key="InputBgBrush" Color="#2D2D30"/>
+        <SolidColorBrush x:Key="WarnBrush"    Color="#D7BA7D"/>
 
         <!-- ── Converters ────────────────────────────────────────────── -->
         <BooleanToVisibilityConverter x:Key="BoolToVisibility"/>

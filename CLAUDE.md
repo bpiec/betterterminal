@@ -1,4 +1,4 @@
-# CLAUDE.md — BetterTerminal contributor guide
+﻿# CLAUDE.md — BetterTerminal contributor guide
 
 Authoritative reference for building, testing, and modifying BetterTerminal.
 
@@ -29,7 +29,7 @@ dotnet test
 
 Test project: `BetterTerminal.Tests/` (separate `.csproj`, excluded from the main project's SDK glob via `<Compile Remove="BetterTerminal.Tests\**\*"/>`).
 
-312 tests total — all must pass before merging.
+339 tests total — all must pass before merging.
 
 ```powershell
 # Single test class / namespace
@@ -66,8 +66,12 @@ BetterTerminal/
 │   └── SidebarDrop.cs              — Resolve(): drop row index → (group, Sessions index)
 ├── Views/
 │   ├── RenameDialog.xaml/.cs       — SizeToContent=Height modal; IsDefault/IsCancel buttons
-│   └── ConfirmDialog.xaml/.cs      — dark MessageBox stand-in; ConfirmDialog.Ask(...)
+│   ├── ConfirmDialog.xaml/.cs      — dark MessageBox stand-in; ConfirmDialog.Ask(...)
+│   └── ToastWindow.xaml/.cs        — slide-in notice, bottom-right of the window;
+│                                     ShowActivated=False + WS_EX_NOACTIVATE
 ├── Services/
+│   ├── ClipboardAccess.cs          — TrySetText/TryGetText: copy+paste that cannot kill
+│   │                                 the message pump
 │   ├── OscTitleParser.cs           — ParseOscTitle(): extracts OSC 0/2 titles, handles fragmentation
 │   ├── OscBuffering.cs             — EarliestPartial(): one buffer shared by both OSC parsers
 │   ├── OscCwdParser.cs             — ParseOscCwd(): OSC 9;9 / OSC 7 directory reports
@@ -79,7 +83,9 @@ BetterTerminal/
 │   ├── TerminalShortcuts.cs        — Resolve(): key + modifiers → Ctrl+C / Ctrl+V / Tab /
 │   │                                 Ctrl+Tab, AltGr-aware
 │   ├── TerminalThemeFactory.cs     — CreateDark(): Campbell colour scheme for EasyTerminalControl
-│   └── WindowPlacementService.cs   — MaximizedPlacement(): work-area geometry for WM_GETMINMAXINFO
+│   └── WindowPlacementService.cs   — MaximizedPlacement(): work-area geometry for
+│                                     WM_GETMINMAXINFO; ToastPlacement(): notice corner,
+│                                     anchored on the window and clamped to the work area
 ├── Persistence/
 │   ├── WorkspaceState.cs           — root DTO written to workspace.json
 │   └── WorkspaceStore.cs           — Load/Save, %APPDATA% path, atomic write
@@ -92,6 +98,7 @@ BetterTerminal/
     ├── ViewModels/MainViewModelGroupTests.cs — 48 tests
     ├── ViewModels/SidebarLayoutTests.cs      — 12 tests
     ├── ViewModels/SidebarDropTests.cs        — 14 tests
+    ├── Services/ClipboardAccessTests.cs      — 12 tests
     ├── Services/OscTitleParserTests.cs        — 17 tests
     ├── Services/OscCwdParserTests.cs         — 25 tests
     ├── Services/OscBufferingTests.cs         — 7 tests
@@ -102,7 +109,7 @@ BetterTerminal/
     ├── Services/TerminalHistoryServiceTests.cs — 21 tests
     ├── Services/TerminalShortcutsTests.cs    — 22 tests
     ├── Services/TerminalThemeFactoryTests.cs — 9 tests
-    ├── Services/WindowPlacementServiceTests.cs — 12 tests
+    ├── Services/WindowPlacementServiceTests.cs — 27 tests
     └── Persistence/WorkspaceStoreTests.cs    — 16 tests
 ```
 
@@ -409,7 +416,8 @@ Defined as `SolidColorBrush` resources in `App.xaml`:
 | `HoverBrush` | `#2A2D2E` | Session row hover state |
 | `ActiveBrush` | `#37373D` | Selected session row background |
 | `SepBrush` | `#3C3C3C` | Sidebar / content divider (1 px) |
-| `InputBgBrush` | `#2D2D30` | Dialog input fields |
+| `InputBgBrush` | `#2D2D30` | Dialog input fields, notice background |
+| `WarnBrush` | `#D7BA7D` | Notice glyph (⚠) — the only warning colour |
 
 Title bar close button hover: `#C42B1C` (Win11 red). Min/Max hover: `#3E3E42`.
 
@@ -536,6 +544,98 @@ The decision table lives in `Services/TerminalShortcuts.cs` rather than the code
 because key state reaches the app through a `ComponentDispatcher` hook, which no test can
 drive. The view reads the key state and performs the result; the service decides what the
 press means.
+
+### An exception in the message hook is instant death, and the clipboard throws
+
+`OnThreadPreprocessMessage` is a `ComponentDispatcher` hook: it runs inside the Win32 message
+pump, where **nothing catches anything**. An exception unwinds through the dispatcher and
+terminates the process — no dialog, no `Closing`, so the workspace is not saved either and the
+session's sidebar state is lost with it.
+
+The clipboard is the live hazard, because it is a single system-wide resource opened
+exclusively. While another process holds it open — a clipboard manager, Teams, an RDP session,
+sometimes Explorer — every other caller is refused with `CLIPBRD_E_CANT_OPEN` (0x800401D0).
+A bare `Clipboard.SetText` in the copy branch therefore crashed the app on Ctrl+C whenever the
+timing lined up:
+
+```
+System.Runtime.InteropServices.COMException (0x800401D0): OpenClipboard failed.
+   at System.Windows.Clipboard.Flush()
+   at BetterTerminal.MainWindow.OnThreadPreprocessMessage(MSG& msg, Boolean& handled)
+```
+
+`Clipboard.SetText` reaches `Flush()` because it stores with `copy: true`, which is wanted —
+it is what leaves the text on the clipboard after this app exits. `Clipboard.GetText` fails the
+same way on the paste branch.
+
+Both go through `Services/ClipboardAccess.cs`, which returns `false` / `null` instead of
+throwing. Three things about that service are deliberate:
+
+- **No retry loop.** WPF already retries each OLE call ten times at 100 ms intervals before it
+  throws, so an exception means the clipboard has been unavailable for a full second. Its loop
+  does not pump messages, so the window is *already* frozen for that second; a second loop
+  would only double it.
+- **Failure is silent.** There is no status bar to report into, and a modal dialog over a
+  terminal because a copy was lost is worse than the lost copy. The user presses Ctrl+C again.
+- **Only `ExternalException` is swallowed** (the base of `COMException`). Anything else
+  propagates, so a real bug in this app still surfaces instead of being hidden by the guard.
+
+The copy branch keeps `handled = true` even when the copy failed. There was a selection, so
+the press meant "copy" — falling through would send ETX and interrupt the shell, which is a
+considerably worse outcome than a clipboard that did not update.
+
+### You cannot draw over the terminal, so notices are their own window
+
+A failed copy needs to say so, and the obvious places to say it are all wrong:
+
+- **An overlay inside `TerminalHost` is invisible.** `EasyTerminalControl` hosts a native
+  console window through `HwndHost`, and a native child window paints over WPF content
+  regardless of `Panel.ZIndex` — the airspace problem. A toast declared in the XAML would be
+  perfectly laid out and permanently hidden behind the console.
+- **A `MessageBox` is worse than the problem.** It is modal, so the keystroke that dismisses
+  it is a keystroke taken away from the shell, and the next characters of a half-typed command
+  land on its OK button. In a terminal whose whole keyboard design is "every key belongs to
+  the shell", a transient clipboard collision must not cost the user part of a command line.
+  Going through `ConfirmDialog` instead would also re-enter this very hook: WPF's `ShowDialog`
+  pushes a nested dispatcher frame that keeps pumping messages, so a second Ctrl+C would stack
+  a second dialog on the first.
+
+So `Views/ToastWindow` is a separate `Window` — its own HWND, which beats airspace — placed
+against the bottom-right corner of the main window by
+`WindowPlacementService.ToastPlacement`. Five details are load-bearing:
+
+- **`ShowActivated="False"`, plus `WS_EX_NOACTIVATE` in `SourceInitialized`.** The first stops
+  the notice taking activation when shown; the second stops a *click* taking it, which
+  `ShowActivated` does not cover. Either one alone leaves a path where the shell loses the
+  keyboard mid-command. Nothing in that window calls `Activate`, `Focus` or `ShowDialog`.
+- **Physical pixels in, DIPs out.** `GetMonitorInfo` reports pixels; `Window.Left`/`Top` are
+  device-independent units. The scale factor is therefore a parameter of `ToastPlacement`
+  rather than a division in the code-behind, so it is covered by tests — and the error it
+  prevents is largest exactly in the bottom-right corner, where the notice lives. With no app
+  manifest this app is system-DPI-aware, so the main window's `DpiScaleX` is the only scale
+  there is.
+- **`Window.Top` is animated, not a `TranslateTransform`.** A transform moves content inside a
+  fixed window, so the travel gets clipped at the window edge and the notice slides in with a
+  flat-cut rounded corner. Animating the window moves the whole thing.
+- **`Owner` is the main window.** WPF's default `ShutdownMode` is `OnLastWindowClose`, so a
+  visible notice would otherwise keep the process alive after the main window closed.
+- **The anchor comes from `GetWindowRect`, not `Window.Left`/`Top`.** For a maximized window
+  WPF reports the position it will return to when restored, so using those properties would
+  misplace the notice in the most common window state of all. The result is then clamped into
+  the work area, because a window can be dragged half off the screen or down behind the
+  taskbar and the notice still has to be readable; a minimized window, which `GetWindowRect`
+  reports far off-screen, falls back to the work-area corner through the second
+  `ToastPlacement` overload.
+
+Anchoring on the window rather than the screen is a deliberate trade: the notice reads as
+part of the app and follows it between monitors, at the cost of covering the bottom-right
+corner of the terminal — about two lines of output — for the three seconds it is up. Hanging
+it off the work area instead covered nothing of ours, which is what the second overload still
+does.
+
+One honest limitation: the notice can only appear *after* WPF's clipboard retry loop gives up,
+which takes about a second and does not pump messages. The window is frozen for that second
+whatever we do, so the experience is "it hung, then it told me why" — no placement fixes that.
 
 ### Alt combinations are WM_SYSKEYDOWN, which is what protects Alt+F4
 
