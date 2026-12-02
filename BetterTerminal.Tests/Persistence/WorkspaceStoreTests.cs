@@ -223,4 +223,48 @@ public class WorkspaceStoreTests : IDisposable
         Assert.StartsWith(appData, WorkspaceStore.DefaultPath);
         Assert.EndsWith("workspace.json", WorkspaceStore.DefaultPath);
     }
+
+    // ── Reporting a failed save ─────────────────────────────────────────
+    //
+    // The crash handler needs a save that can explain itself. Without it a failure reached
+    // nobody: the handler reported "the workspace was not saved" and the reason was caught
+    // inside the store and dropped.
+
+    [Fact]
+    public void TrySave_ReportsSuccessAndWritesTheFile()
+    {
+        var saved = WorkspaceStore.TrySave(_path, StateWith(new Session { Title = "a" }), out var error);
+
+        Assert.True(saved);
+        Assert.Null(error);
+        Assert.True(File.Exists(_path));
+    }
+
+    /// <summary>
+    /// A file where a directory has to be is the cheapest reproducible I/O failure: creating
+    /// the directory fails, so nothing is written and there is a real exception to hand back.
+    /// </summary>
+    [Fact]
+    public void TrySave_HandsBackTheReason_WhenTheDirectoryCannotBeCreated()
+    {
+        Directory.CreateDirectory(_dir);
+        var blocked = Path.Combine(_dir, "blocked");
+        File.WriteAllText(blocked, "not a directory");
+
+        var saved = WorkspaceStore.TrySave(
+            Path.Combine(blocked, "workspace.json"), StateWith(), out var error);
+
+        Assert.False(saved);
+        Assert.IsAssignableFrom<IOException>(error);
+    }
+
+    [Fact]
+    public void Save_StillSwallowsTheFailure_SoShutdownPathsCannotThrow()
+    {
+        Directory.CreateDirectory(_dir);
+        var blocked = Path.Combine(_dir, "blocked");
+        File.WriteAllText(blocked, "not a directory");
+
+        WorkspaceStore.Save(Path.Combine(blocked, "workspace.json"), StateWith());
+    }
 }

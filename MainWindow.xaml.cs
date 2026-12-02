@@ -246,11 +246,25 @@ public partial class MainWindow : Window
         };
     }
 
-    /// <summary>Captures each session's directory, then writes the workspace file.</summary>
-    private void SaveWorkspace()
+    /// <summary>
+    /// Captures each session's directory, then writes the workspace file, discarding any
+    /// failure. This is what the <c>Closing</c> and <c>SessionEnding</c> paths use.
+    /// </summary>
+    internal void SaveWorkspace() => TrySaveWorkspace(out _);
+
+    /// <summary>
+    /// The same save, reporting why it failed. <c>App</c> uses this while handling a crash:
+    /// saving is the one thing worth doing there, so a save that quietly does nothing has to
+    /// be able to say so in the crash log.
+    ///
+    /// Both are internal rather than private for that caller. Everything touched here —
+    /// the view-model, the terminals, the sessions — is thread-affine WPF state, so this must
+    /// run on the UI thread; <c>App</c> marshals onto it when the crash arrived elsewhere.
+    /// </summary>
+    internal bool TrySaveWorkspace(out Exception? error)
     {
         CaptureWorkingDirectories();
-        WorkspaceStore.Save(_vm.ToState());
+        return WorkspaceStore.TrySave(_vm.ToState(), out error);
     }
 
     /// <summary>

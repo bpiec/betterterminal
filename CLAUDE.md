@@ -29,7 +29,7 @@ dotnet test
 
 Test project: `BetterTerminal.Tests/` (separate `.csproj`, excluded from the main project's SDK glob via `<Compile Remove="BetterTerminal.Tests\**\*"/>`).
 
-339 tests total — all must pass before merging.
+342 tests total — all must pass before merging.
 
 ```powershell
 # Single test class / namespace
@@ -46,7 +46,8 @@ BetterTerminal/
 ├── BetterTerminal.csproj           — net8.0-windows; UseWPF; ConPTY workarounds (see below)
 ├── App.xaml                        — global brushes, styles (GhostBtn, AccentBtn, TitleBarBtn,
 │                                     CloseTitleBarBtn, ContextMenu/MenuItem/Separator templates)
-├── App.xaml.cs                     — OnStartup creates MainWindow; no StartupUri
+├── App.xaml.cs                     — OnStartup creates MainWindow; no StartupUri;
+│                                     global crash handlers (dialog + crash.log)
 ├── MainWindow.xaml                 — layout: 2-row × 3-col Grid (title bar / content)
 ├── MainWindow.xaml.cs              — terminal lifecycle, drag-drop, Tab forwarding
 ├── Assets/
@@ -88,7 +89,7 @@ BetterTerminal/
 │                                     anchored on the window and clamped to the work area
 ├── Persistence/
 │   ├── WorkspaceState.cs           — root DTO written to workspace.json
-│   └── WorkspaceStore.cs           — Load/Save, %APPDATA% path, atomic write
+│   └── WorkspaceStore.cs           — Load/Save/TrySave, %APPDATA% path, atomic write
 ├── Controls/                       — empty (future)
 └── BetterTerminal.Tests/
     ├── ViewModels/MainViewModelTests.cs      — 26 tests
@@ -110,7 +111,7 @@ BetterTerminal/
     ├── Services/TerminalShortcutsTests.cs    — 22 tests
     ├── Services/TerminalThemeFactoryTests.cs — 9 tests
     ├── Services/WindowPlacementServiceTests.cs — 27 tests
-    └── Persistence/WorkspaceStoreTests.cs    — 16 tests
+    └── Persistence/WorkspaceStoreTests.cs    — 19 tests
 ```
 
 ---
@@ -636,6 +637,62 @@ does.
 One honest limitation: the notice can only appear *after* WPF's clipboard retry loop gives up,
 which takes about a second and does not pump messages. The window is frozen for that second
 whatever we do, so the experience is "it hung, then it told me why" — no placement fixes that.
+
+### A crash would kill every shell, so unhandled exceptions are survivable
+
+Each session is a shell in its own process, and those processes live only as long as this one.
+An unhandled exception therefore does not cost a window — it kills whatever is running in
+every session, which is usually worth far more. `App` handles that:
+
+- **`DispatcherUnhandledException`** logs, saves the workspace, shows the exception type and
+  message in a `MessageBox`, and sets `e.Handled = true`. The app keeps running with its UI in
+  a state nobody designed. That is the deliberate trade: a window that may be wrong beats
+  terminating a long-running job.
+- **`AppDomain.CurrentDomain.UnhandledException`** logs and saves but shows nothing. It cannot
+  keep the app alive — the event is a notification and the runtime terminates as soon as it
+  returns — and a modal window raised from a dying background thread can deadlock against a UI
+  thread that may itself be in trouble.
+- Nothing catches `StackOverflowException` or an `AccessViolationException` from the native
+  pseudoconsole. Those end the process on the spot.
+
+Five details, each guarding against this handler becoming the next bug:
+
+- **The re-entrancy flag is required, not defensive.** `MessageBox.Show` runs its own modal
+  message loop, so queued dispatcher operations and posted messages keep being handled while
+  it waits. A repeating exception source — terminal output arriving on a `BeginInvoke`, a
+  failing repaint — re-enters the handler and stacks another dialog, without limit, each
+  needing its own click. While one is up, later failures go to the log only.
+
+  A `DispatcherTimer` is *not* such a source, which is worth knowing before writing one to
+  test this: it rearms only after its `Tick` returns, so a throw from inside the tick skips
+  the rearm and the timer stops after one shot.
+- **The dialog shows type and message; the stack goes to the file.** `Exception.ToString()`
+  includes the whole trace, which turns a `MessageBox` into an unscrollable wall of text.
+- **The log is rotated at 1 MB** (`crash.log` → `crash.log.1`, beside `workspace.json`). An
+  exception arriving on every chunk of terminal output can fire many times a second, and an
+  unbounded append would fill the disk precisely because the app is still running.
+- **Saving and logging must not throw, but they do not stay silent either.** Reporting a
+  failure cannot become a second failure, so `SaveWorkspaceQuietly` catches everything — and
+  then logs it. The first version discarded it, which cost a whole test round: the run showed
+  the workspace had not been saved and gave no hint why. `WorkspaceStore.TrySave` exists for
+  the same reason; the plain `Save` still swallows, because the `Closing` path has nobody to
+  tell. `Log` itself is the one thing that really is silent: it has nowhere to report to.
+- **The background-thread save has to be marshalled onto the UI thread — the window lookup
+  included.** The `AppDomain` handler runs on the thread that threw, and the view-model, the
+  sessions and the terminals are all thread-affine WPF state, so calling `SaveWorkspace`
+  straight from a worker thread throws *"the calling thread cannot access this object"*. So
+  does **`Application.MainWindow`**, whose getter calls `VerifyAccess` — marshalling only the
+  save moved the exception from `SaveWorkspace` to `get_MainWindow` and saved just as little.
+  `Application.Current` and `.Dispatcher` are the two members safe to touch from the dying
+  thread; everything after them runs inside `Dispatcher.Invoke`, with a **2 s timeout** rather
+  than an open-ended wait: the process is already being torn down, and a wedged UI thread
+  would otherwise hold the handler until the runtime killed it, saving nothing and delaying
+  the log entry that explains it.
+
+Note what this does **not** replace. The targeted guards still matter — `ClipboardAccess`
+knows which exception it is swallowing and why, and the global net exists for what nobody
+predicted. A failure that reaches `App` is a bug to fix, not a handled case; `crash.log` is
+there so it can be.
 
 ### Alt combinations are WM_SYSKEYDOWN, which is what protects Alt+F4
 

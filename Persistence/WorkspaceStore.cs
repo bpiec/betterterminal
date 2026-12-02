@@ -57,12 +57,25 @@ public static class WorkspaceStore
     public static void Save(WorkspaceState state) => Save(DefaultPath, state);
 
     /// <summary>
-    /// Writes the state, creating the directory if needed. The write goes to a temporary file
-    /// that then replaces the target, so a crash mid-write cannot leave a truncated file where
-    /// a good one used to be. Failures are swallowed: this runs while the window is closing,
-    /// and a dialog at that point would be worse than a lost layout.
+    /// Writes the state, discarding any failure. This is the form the shutdown paths use: a
+    /// lost layout is not worth failing a close over, and there is nobody left to tell.
     /// </summary>
-    public static void Save(string path, WorkspaceState state)
+    public static void Save(string path, WorkspaceState state) => TrySave(path, state, out _);
+
+    public static bool TrySave(WorkspaceState state, out Exception? error)
+        => TrySave(DefaultPath, state, out error);
+
+    /// <summary>
+    /// Writes the state and says whether it worked, handing back the exception when it did
+    /// not. The write goes to a temporary file that then replaces the target, so a crash
+    /// mid-write cannot leave a truncated file where a good one used to be.
+    ///
+    /// This overload exists because the silent one hid a real fault: the crash handler's
+    /// save appeared to do nothing, and the reason never reached <c>crash.log</c> because it
+    /// was caught here and dropped. A caller that can report a failure should be able to get
+    /// one; <see cref="Save(string, WorkspaceState)"/> stays for the callers that cannot.
+    /// </summary>
+    public static bool TrySave(string path, WorkspaceState state, out Exception? error)
     {
         try
         {
@@ -73,10 +86,14 @@ public static class WorkspaceStore
             var temp = path + ".tmp";
             File.WriteAllText(temp, JsonSerializer.Serialize(state, Options));
             File.Move(temp, path, overwrite: true);
+
+            error = null;
+            return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
         {
-            // Layout is not worth failing a shutdown over.
+            error = e;
+            return false;
         }
     }
 
