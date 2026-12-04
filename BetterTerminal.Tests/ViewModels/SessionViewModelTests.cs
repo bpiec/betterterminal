@@ -33,6 +33,89 @@ public class SessionViewModelTests
         Assert.Equal(model.Id, vm.Id);
     }
 
+    // ── Status ─────────────────────────────────────────────────────
+
+    // These cover the precedence between the two flags, which is the whole reason Status
+    // exists as a derived value: the view cannot be tested, so the rule does not live there.
+
+    [Fact]
+    public void Status_IsSeen_OnAFreshSession()
+    {
+        Assert.Equal(SessionStatus.Seen, Make().Status);
+    }
+
+    [Fact]
+    public void Status_IsUnseen_WhileOutputHasNotBeenLookedAt()
+    {
+        var vm = Make();
+        vm.HasUnseenOutput = true;
+        Assert.Equal(SessionStatus.Unseen, vm.Status);
+    }
+
+    [Fact]
+    public void Status_IsBusy_WhileOutputIsArriving()
+    {
+        var vm = Make();
+        vm.IsBusy = true;
+        Assert.Equal(SessionStatus.Busy, vm.Status);
+    }
+
+    [Fact]
+    public void Status_BusyOutranksUnseen()
+    {
+        var vm = Make();
+        vm.HasUnseenOutput = true;
+        vm.IsBusy          = true;
+        Assert.Equal(SessionStatus.Busy, vm.Status);
+    }
+
+    [Fact]
+    public void Status_FallsBackToUnseen_WhenOutputStops()
+    {
+        var vm = Make();
+        vm.HasUnseenOutput = true;
+        vm.IsBusy          = true;
+
+        vm.IsBusy = false;
+
+        Assert.Equal(SessionStatus.Unseen, vm.Status);
+    }
+
+    [Fact]
+    public void Status_IsSeen_AfterTheUserLooks()
+    {
+        var vm = Make();
+        vm.HasUnseenOutput = true;
+
+        vm.HasUnseenOutput = false;
+
+        Assert.Equal(SessionStatus.Seen, vm.Status);
+    }
+
+    [Fact]
+    public void Status_RaisesPropertyChanged_WhenBusyChanges()
+    {
+        var vm      = Make();
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        vm.IsBusy = true;
+
+        Assert.Contains(nameof(SessionViewModel.Status), changed);
+    }
+
+    [Fact]
+    public void Status_RaisesPropertyChanged_WhenUnseenChanges()
+    {
+        var vm      = Make();
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        vm.HasUnseenOutput = true;
+
+        Assert.Contains(nameof(SessionViewModel.Status), changed);
+    }
+
     // ── Title mutation ──────────────────────────────────────────────────
 
     [Fact]

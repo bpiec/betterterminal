@@ -345,18 +345,25 @@ public partial class MainViewModel : ObservableObject
 
         foreach (var group in Groups)
         {
-            int  count    = 0;
-            bool activity = false;
+            int  count  = 0;
+            bool busy   = false;
+            bool unseen = false;
 
             foreach (var session in Sessions)
             {
                 if (session.GroupId != group.Id) continue;
                 count++;
-                activity |= session.IsActive;
+                busy   |= session.Status == SessionStatus.Busy;
+                unseen |= session.Status == SessionStatus.Unseen;
             }
 
             group.SessionCount = count;
-            group.HasActivity  = activity;
+
+            // The same precedence a single session uses, for the same reason: while anything
+            // in here is still working, that outranks "something in here finished unseen".
+            group.Status = busy   ? SessionStatus.Busy
+                         : unseen ? SessionStatus.Unseen
+                                  : SessionStatus.Seen;
         }
 
         RefreshEmptyState();   // the message quotes those counts
@@ -437,7 +444,9 @@ public partial class MainViewModel : ObservableObject
                 RefreshDerivedState();
                 break;
 
-            case nameof(SessionViewModel.IsActive):
+            // One case covers both flags: Status is notified for either, and the group
+            // headers only ever care about the combined value.
+            case nameof(SessionViewModel.Status):
                 RefreshDerivedState();
                 break;
         }

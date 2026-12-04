@@ -6,7 +6,7 @@ namespace BetterTerminal.ViewModels;
 /// <summary>
 /// UI state for one group header in the sidebar. Holds no sessions: membership is
 /// read from <see cref="SessionViewModel.GroupId"/> and <see cref="SessionCount"/> /
-/// <see cref="HasActivity"/> are recomputed by <c>MainViewModel</c>. Keeping a single
+/// <see cref="Status"/> are recomputed by <c>MainViewModel</c>. Keeping a single
 /// source of membership is what lets a session change groups without its terminal
 /// being torn down.
 /// </summary>
@@ -23,9 +23,14 @@ public partial class SessionGroupViewModel : ObservableObject
     [ObservableProperty]
     private int _sessionCount;
 
-    /// <summary>True when any session inside is producing output — lets a collapsed header show activity.</summary>
+    /// <summary>
+    /// The strongest state among this group's sessions, by the same precedence the sessions
+    /// use: busy, then unseen, then seen. It is what a <i>collapsed</i> header reports, since
+    /// that is when the member rows are not there to speak for themselves; an expanded header
+    /// shows its session count instead and lets the rows carry the colour.
+    /// </summary>
     [ObservableProperty]
-    private bool _hasActivity;
+    private SessionStatus _status;
 
     public Guid Id { get; }
 

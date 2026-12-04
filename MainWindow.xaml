@@ -228,14 +228,23 @@
                             </Border.ContextMenu>
 
                             <Grid>
+                                <!--
+                                    Status colours. The base values are the quiet state
+                                    (green, "you have seen everything this session printed")
+                                    because that is where a session settles; the triggers at
+                                    the end of this template carry the other two. Green used
+                                    to be the trigger and red the base, when the pair reported
+                                    liveness rather than unread output.
+                                -->
+
                                 <!-- Status tint: semi-transparent colour wash over the whole row -->
-                                <Rectangle x:Name="StatusTint" Fill="#10E81224"/>
+                                <Rectangle x:Name="StatusTint" Fill="#1016C60C"/>
 
                                 <!-- Status line: solid 2 px strip pinned to the bottom -->
                                 <Rectangle x:Name="StatusLine"
                                            Height="1"
                                            VerticalAlignment="Bottom"
-                                           Fill="#99E81224"/>
+                                           Fill="#9916C60C"/>
 
                             <Grid x:Name="RowContent" Margin="10,0,6,0">
                                 <Grid.ColumnDefinitions>
@@ -273,7 +282,7 @@
                                 <Grid Grid.Column="1" Width="18" Height="18">
                                     <Ellipse x:Name="StatusDot"
                                              Width="8" Height="8"
-                                             Fill="#E81224"/>
+                                             Fill="#16C60C"/>
                                     <Button x:Name="CloseBtn"
                                             Content="✕"
                                             FontSize="10"
@@ -302,10 +311,23 @@
                                 <Setter TargetName="Row" Property="Background"
                                         Value="{StaticResource ActiveBrush}"/>
                             </DataTrigger>
-                            <DataTrigger Value="True" Binding="{Binding IsActive}">
-                                <Setter TargetName="StatusDot"  Property="Fill" Value="#16C60C"/>
-                                <Setter TargetName="StatusTint" Property="Fill" Value="#1016C60C"/>
-                                <Setter TargetName="StatusLine" Property="Fill" Value="#9916C60C"/>
+                            <!-- Output arrived that the user has not looked at -->
+                            <DataTrigger Binding="{Binding Status}"
+                                         Value="{x:Static vm:SessionStatus.Unseen}">
+                                <Setter TargetName="StatusDot"  Property="Fill" Value="#E81224"/>
+                                <Setter TargetName="StatusTint" Property="Fill" Value="#10E81224"/>
+                                <Setter TargetName="StatusLine" Property="Fill" Value="#99E81224"/>
+                            </DataTrigger>
+                            <!--
+                                Still producing output. Declared after Unseen only for
+                                reading order: Status is one value, so the two can never
+                                both apply and neither depends on trigger precedence.
+                            -->
+                            <DataTrigger Binding="{Binding Status}"
+                                         Value="{x:Static vm:SessionStatus.Busy}">
+                                <Setter TargetName="StatusDot"  Property="Fill" Value="#FFB900"/>
+                                <Setter TargetName="StatusTint" Property="Fill" Value="#10FFB900"/>
+                                <Setter TargetName="StatusLine" Property="Fill" Value="#99FFB900"/>
                             </DataTrigger>
                             <Trigger SourceName="Row" Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Row"       Property="Background"
@@ -385,10 +407,14 @@
                                                Foreground="{StaticResource DimBrush}"
                                                HorizontalAlignment="Right"
                                                VerticalAlignment="Center"/>
-                                    <!-- Shown only while collapsed: activity inside you can't see -->
+                                    <!--
+                                        Shown only while collapsed: state inside you can't
+                                        see. The fill is set by the triggers below, so the
+                                        value here never reaches the screen on its own.
+                                    -->
                                     <Ellipse x:Name="GroupDot"
                                              Width="8" Height="8"
-                                             Fill="#16C60C"
+                                             Fill="#E81224"
                                              HorizontalAlignment="Right"
                                              VerticalAlignment="Center"
                                              Visibility="Collapsed"/>
@@ -406,11 +432,29 @@
                                 <Setter TargetName="GroupRow" Property="Background"
                                         Value="{StaticResource ActiveBrush}"/>
                             </DataTrigger>
+                            <!--
+                                A collapsed header speaks for rows that are not on screen, so
+                                it swaps its count badge for the strongest state inside. An
+                                expanded one shows the count and lets the rows carry colour.
+                                There is no third trigger for Seen: that is the badge.
+                            -->
                             <MultiDataTrigger>
                                 <MultiDataTrigger.Conditions>
-                                    <Condition Binding="{Binding HasActivity}" Value="True"/>
-                                    <Condition Binding="{Binding IsExpanded}"  Value="False"/>
+                                    <Condition Binding="{Binding Status}"
+                                               Value="{x:Static vm:SessionStatus.Unseen}"/>
+                                    <Condition Binding="{Binding IsExpanded}" Value="False"/>
                                 </MultiDataTrigger.Conditions>
+                                <Setter TargetName="GroupDot"   Property="Fill"       Value="#E81224"/>
+                                <Setter TargetName="GroupDot"   Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="CountBadge" Property="Visibility" Value="Hidden"/>
+                            </MultiDataTrigger>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding Status}"
+                                               Value="{x:Static vm:SessionStatus.Busy}"/>
+                                    <Condition Binding="{Binding IsExpanded}" Value="False"/>
+                                </MultiDataTrigger.Conditions>
+                                <Setter TargetName="GroupDot"   Property="Fill"       Value="#FFB900"/>
                                 <Setter TargetName="GroupDot"   Property="Visibility" Value="Visible"/>
                                 <Setter TargetName="CountBadge" Property="Visibility" Value="Hidden"/>
                             </MultiDataTrigger>

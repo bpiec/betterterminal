@@ -29,7 +29,7 @@ dotnet test
 
 Test project: `BetterTerminal.Tests/` (separate `.csproj`, excluded from the main project's SDK glob via `<Compile Remove="BetterTerminal.Tests\**\*"/>`).
 
-342 tests total — all must pass before merging.
+353 tests total — all must pass before merging.
 
 ```powershell
 # Single test class / namespace
@@ -57,12 +57,15 @@ BetterTerminal/
 ├── Models/
 │   └── Session.cs                  — plain record: Id (Guid), Title, Shell, WorkingDirectory
 ├── ViewModels/
+│   ├── SessionStatus.cs            — Seen / Unseen / Busy: what a status colour reports
 │   ├── MainViewModel.cs            — Sessions, Groups, SidebarRows, SelectedRow/ActiveSession,
 │   │                                 session + group commands, ApplyDrop
 │   ├── MainViewModel.Persistence.cs — partial: ToState() / LoadFrom(state), sessions + groups
-│   ├── SessionViewModel.cs         — Title ([ObservableProperty]), IsActive, GroupId,
+│   ├── SessionViewModel.cs         — Title ([ObservableProperty]), IsBusy,
+│   │                                 HasUnseenOutput, Status, GroupId,
 │   │                                 WorkingDirectory, HasCustomTitle, ToModel()
-│   ├── SessionGroupViewModel.cs    — Title, IsExpanded, SessionCount, HasActivity, ToModel(order)
+│   ├── SessionGroupViewModel.cs    — Title, IsExpanded, SessionCount, Status,
+│   │                                 ToModel(order)
 │   ├── SidebarLayout.cs            — BuildRows(): groups + sessions → flat row list
 │   └── SidebarDrop.cs              — Resolve(): drop row index → (group, Sessions index)
 ├── Views/
@@ -93,10 +96,10 @@ BetterTerminal/
 ├── Controls/                       — empty (future)
 └── BetterTerminal.Tests/
     ├── ViewModels/MainViewModelTests.cs      — 26 tests
-    ├── ViewModels/SessionViewModelTests.cs   — 9 tests
+    ├── ViewModels/SessionViewModelTests.cs   — 17 tests
     ├── ViewModels/MainViewModelPersistenceTests.cs — 15 tests
     ├── ViewModels/MainViewModelGroupPersistenceTests.cs — 13 tests
-    ├── ViewModels/MainViewModelGroupTests.cs — 48 tests
+    ├── ViewModels/MainViewModelGroupTests.cs — 51 tests
     ├── ViewModels/SidebarLayoutTests.cs      — 12 tests
     ├── ViewModels/SidebarDropTests.cs        — 14 tests
     ├── Services/ClipboardAccessTests.cs      — 12 tests
@@ -143,7 +146,7 @@ View  ←→  ViewModel  ←→  Model / Services
 - One `EasyTerminalControl` per `SessionViewModel`, stored in `Dictionary<Guid, EasyTerminalControl> _terminals`
 - Added/removed in `OnSessionsChanged` (CollectionChanged handler)
 - Inactive terminals use `Visibility.Hidden` (not `Collapsed`) so their HWNDs stay alive and shells keep running
-- `pty.InterceptOutputToUITerminal` callback: called on terminal thread → synchronously calls `ParseOscTitle` (Span, can't be captured), then `Dispatcher.BeginInvoke` to update `session.IsActive` + restart idle timer + optionally update title
+- `pty.InterceptOutputToUITerminal` callback: called on terminal thread → synchronously calls `ParseOscTitle` (Span, can't be captured), then `Dispatcher.BeginInvoke` to update `session.IsBusy` / `session.HasUnseenOutput` + restart idle timer + optionally update title
 
 ---
 
@@ -312,6 +315,57 @@ from `Sessions` and no shell dies.
   insert-before index (0…Count), unlike a `Move` target.
 - Adding into a collapsed group (via `+` or a drop) expands it first, so the action always
   has a visible result.
+
+### What the status colours mean
+
+Every sidebar row carries a dot, a wash over the row and a 1 px line along its bottom, and all
+three are driven by one value: `SessionViewModel.Status`.
+
+| Colour | `SessionStatus` | Says |
+|---|---|---|
+| `#FFB900` amber | `Busy` | output arrived within the last 500 ms — it is working |
+| `#E81224` red | `Unseen` | output arrived that nobody has looked at |
+| `#16C60C` green | `Seen` | everything it printed has been on screen in front of the user |
+
+The pair used to report **liveness**: green meant "output in the last 500 ms", red was merely
+its absence, so a session resting at a prompt was red. Red now reports something about the
+user rather than about the process — output they have not read — and amber carries what green
+used to.
+
+**"Seen" is three conditions, not one.** `MainWindow.IsWatching` asks that the session is the
+one on screen, that the window is in the foreground, and that it is not minimized. Output
+arriving in the *visible* session while the app sits behind a browser has not been seen
+either, and that is the case the feature exists for. The question is asked at the moment
+output arrives, because that is the only point where "was anyone watching?" can still be
+answered: the flag then survives until they look, while the arrival itself is gone
+immediately. Two paths clear it with no output involved — `UpdateVisibility` (the session on
+screen changed) and `Activated` (the window came back) — both through
+`MarkShownSessionSeen`.
+
+**Busy outranks unseen, and the drop from amber to red is the "it finished" signal.** While a
+hidden session is still producing output, "it is working" is the more useful of the two facts,
+and "you have not seen the result" is still true the moment it stops. That precedence lives in
+`SessionViewModel.Status` rather than in trigger order, because the view cannot be tested and
+a derived property can: the XAML has one trigger per value and no ordering dependency. The
+template's *base* fills are the green state with triggers for the other two — the inverse of
+the old arrangement, where red was the base.
+
+Three consequences that are accepted rather than fixed:
+
+- **Any output counts, escape sequences included.** A hidden `pwsh` whose location changes
+  emits an OSC 9;9 report through the hook `ShellIntegration` injects, so the row turns red
+  with nothing new on screen. Filtering would mean deciding which sequences are "visible",
+  and the parsers in the output callback work per chunk, not per cell.
+- **Restored sessions come up red.** Every shell starts, one terminal is visible, and the rest
+  print their banners where nobody is looking — the flag being right rather than wrong.
+- **It is not persisted.** After a restart every shell is a new process, so nothing has been
+  missed yet.
+
+Group headers aggregate with the same precedence (`MainViewModel.RefreshDerivedState`). A
+**collapsed** header swaps its count badge for the dot, because its rows are not on screen to
+speak for themselves; an expanded one keeps the badge and lets the rows carry the colour.
+`Seen` has no dot — the badge *is* the quiet state, which is why there is no third trigger
+on the header.
 
 ### ContextMenu binding trick
 

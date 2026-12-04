@@ -102,7 +102,7 @@ BetterTerminal/
 │   └── Session.cs                  — plain data record (Id, Title, Shell, WorkingDirectory)
 ├── ViewModels/
 │   ├── MainViewModel.cs            — session list, active session, commands
-│   └── SessionViewModel.cs         — per-session state (Title, IsActive)
+│   └── SessionViewModel.cs         — per-session state (Title, Status)
 ├── Views/
 │   └── RenameDialog.xaml / .cs     — modal rename dialog
 ├── Services/

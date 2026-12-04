@@ -19,7 +19,23 @@ public partial class SessionViewModel : ObservableObject
     /// is <c>MainViewModel.SelectedRow</c>.
     /// </summary>
     [ObservableProperty]
-    private bool _isActive;
+    [NotifyPropertyChangedFor(nameof(Status))]
+    private bool _isBusy;
+
+    /// <summary>
+    /// True when output has arrived that the user has not looked at. Set by the output
+    /// callback unless the user is watching this very session, and cleared by
+    /// <c>MainWindow</c> when they are — which means the session is on screen <i>and</i> the
+    /// window is in the foreground, since output that arrives while the app is behind a
+    /// browser has not been seen either.
+    ///
+    /// <para>Not persisted: after a restart every shell is a new process, so nothing has been
+    /// missed yet. Restored sessions do come up red as their shells print banners into
+    /// terminals nobody is looking at, which is the flag being right rather than wrong.</para>
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Status))]
+    private bool _hasUnseenOutput;
 
     /// <summary>
     /// Group membership, or null when the session sits loose in the sidebar.
@@ -37,6 +53,21 @@ public partial class SessionViewModel : ObservableObject
     /// </summary>
     [ObservableProperty]
     private bool _isGrouped;
+
+    /// <summary>
+    /// The single value the sidebar binds its colours to, and the precedence rule between the
+    /// two flags above: working outranks unread. A hidden session that is still producing
+    /// output reads as <see cref="SessionStatus.Busy"/>, and turns
+    /// <see cref="SessionStatus.Unseen"/> the moment it falls quiet — so the colour change
+    /// itself is the "it finished" signal.
+    ///
+    /// Derived rather than stored, so the two flags cannot drift out of step with it;
+    /// <c>NotifyPropertyChangedFor</c> on both is what makes the bindings follow.
+    /// </summary>
+    public SessionStatus Status =>
+        IsBusy          ? SessionStatus.Busy   :
+        HasUnseenOutput ? SessionStatus.Unseen :
+                          SessionStatus.Seen;
 
     public Guid   Id    { get; }
     public string Shell { get; }

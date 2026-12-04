@@ -136,7 +136,14 @@ public partial class MainWindow : Window
         // Covers both "focus the terminal at startup" and "focus the terminal when the window
         // is returned to with Alt+Tab": the first activation arrives when the window is shown,
         // which is after this constructor, so focusing here would be too early to stick.
-        Activated += (_, _) => FocusActiveTerminal();
+        // Coming back to the window is looking at whatever is on screen, so the notice that
+        // something happened while away is cleared here. MarkShownSessionSeen reads
+        // Window.IsActive, which is already true by the time Activated is raised.
+        Activated += (_, _) =>
+        {
+            MarkShownSessionSeen();
+            FocusActiveTerminal();
+        };
 
         DataContext = _vm;
     }
@@ -220,13 +227,22 @@ public partial class MainWindow : Window
 
                 Dispatcher.BeginInvoke(() =>
                 {
-                    session.IsActive = true;
+                    session.IsBusy = true;
 
-                    // Restart idle timer — session goes red 500 ms after output stops.
+                    // Output the user is not looking at is output they have not seen. Checked
+                    // here, at the moment it arrives, because that is the only point where
+                    // "was anyone watching?" can still be answered — a flag set now survives
+                    // until they look, whereas the arrival itself is gone immediately.
+                    if (!IsWatching(session))
+                        session.HasUnseenOutput = true;
+
+                    // Restart the idle timer: 500 ms after output stops the row drops out of
+                    // the busy colour, and lands on unseen or seen depending on the flag
+                    // above. That transition is what reports "the job finished".
                     if (!_idleTimers.TryGetValue(session.Id, out var timer))
                     {
                         timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
-                        timer.Tick += (_, _) => { timer.Stop(); session.IsActive = false; };
+                        timer.Tick += (_, _) => { timer.Stop(); session.IsBusy = false; };
                         _idleTimers[session.Id] = timer;
                     }
                     timer.Stop();
@@ -319,7 +335,38 @@ public partial class MainWindow : Window
         foreach (var (id, term) in _terminals)
             term.Visibility = id == activeId ? Visibility.Visible : Visibility.Hidden;
 
+        // Switching to a session is looking at it.
+        MarkShownSessionSeen();
+
         FocusActiveTerminal();
+    }
+
+    /// <summary>
+    /// True when the user can actually see <paramref name="session"/>: it is the one on
+    /// screen, this window is in the foreground, and the window is not minimized.
+    ///
+    /// <para>All three conditions matter. Output arriving in a hidden session has not been
+    /// seen, and neither has output that arrives in the visible one while the app sits behind
+    /// a browser — which is the common case for a long build. <c>Window.IsActive</c> covers
+    /// the foreground test; the explicit <c>WindowState</c> test covers minimized, which is
+    /// also inactive in practice but is the state the whole feature exists for, so it is
+    /// asserted rather than assumed.</para>
+    /// </summary>
+    private bool IsWatching(SessionViewModel session)
+        => ReferenceEquals(_vm.ActiveSession, session)
+           && IsActive
+           && WindowState != WindowState.Minimized;
+
+    /// <summary>
+    /// Clears the unseen flag on the session on screen, if the user is in fact looking at it.
+    /// Called from the two paths that can make a session watched without any output arriving:
+    /// a selection change (through <see cref="UpdateVisibility"/>) and the window coming to
+    /// the foreground. Everything else goes through <see cref="IsWatching"/> at arrival time.
+    /// </summary>
+    private void MarkShownSessionSeen()
+    {
+        if (_vm.ActiveSession is { } session && IsWatching(session))
+            session.HasUnseenOutput = false;
     }
 
     /// <summary>

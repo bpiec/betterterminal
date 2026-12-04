@@ -521,33 +521,89 @@ public class MainViewModelGroupTests
     }
 
     [Fact]
-    public void HasActivity_FollowsMemberIsActive()
+    public void Status_FollowsMemberBusy()
     {
         var vm = new MainViewModel();
         vm.CreateGroupFromSessionCommand.Execute(vm.Sessions[0]);
         var group   = vm.Groups[0];
         var session = vm.Sessions[0];
 
-        Assert.False(group.HasActivity);
+        Assert.Equal(SessionStatus.Seen, group.Status);
 
-        session.IsActive = true;
-        Assert.True(group.HasActivity);
+        session.IsBusy = true;
+        Assert.Equal(SessionStatus.Busy, group.Status);
 
-        session.IsActive = false;
-        Assert.False(group.HasActivity);
+        session.IsBusy = false;
+        Assert.Equal(SessionStatus.Seen, group.Status);
     }
 
     [Fact]
-    public void HasActivity_IgnoresSessionsOutsideTheGroup()
+    public void Status_FollowsMemberUnseenOutput()
+    {
+        var vm = new MainViewModel();
+        vm.CreateGroupFromSessionCommand.Execute(vm.Sessions[0]);
+        var group   = vm.Groups[0];
+        var session = vm.Sessions[0];
+
+        session.HasUnseenOutput = true;
+        Assert.Equal(SessionStatus.Unseen, group.Status);
+
+        session.HasUnseenOutput = false;
+        Assert.Equal(SessionStatus.Seen, group.Status);
+    }
+
+    /// <summary>
+    /// A group is as busy as its busiest member, not as unread as its worst one: the header
+    /// has one dot, and "something in here is still working" is the fact that matters while
+    /// it is true.
+    /// </summary>
+    [Fact]
+    public void Status_BusyMemberOutranksUnseenMember()
+    {
+        var vm = new MainViewModel();
+        vm.AddSessionCommand.Execute(null);
+        vm.CreateGroupFromSessionCommand.Execute(vm.Sessions[0]);
+        var group = vm.Groups[0];
+        vm.Sessions[1].GroupId = group.Id;
+
+        vm.Sessions[0].HasUnseenOutput = true;
+        vm.Sessions[1].IsBusy          = true;
+
+        Assert.Equal(SessionStatus.Busy, group.Status);
+    }
+
+    /// <summary>
+    /// The unseen flag outlives the busy one: that transition is what reports "it finished
+    /// while you were not looking".
+    /// </summary>
+    [Fact]
+    public void Status_FallsBackToUnseen_WhenTheBusyMemberFallsQuiet()
+    {
+        var vm = new MainViewModel();
+        vm.CreateGroupFromSessionCommand.Execute(vm.Sessions[0]);
+        var group   = vm.Groups[0];
+        var session = vm.Sessions[0];
+
+        session.IsBusy          = true;
+        session.HasUnseenOutput = true;
+        Assert.Equal(SessionStatus.Busy, group.Status);
+
+        session.IsBusy = false;
+        Assert.Equal(SessionStatus.Unseen, group.Status);
+    }
+
+    [Fact]
+    public void Status_IgnoresSessionsOutsideTheGroup()
     {
         var vm = new MainViewModel();
         vm.AddSessionCommand.Execute(null);
         vm.CreateGroupFromSessionCommand.Execute(vm.Sessions[0]);
         var group = vm.Groups[0];
 
-        vm.Sessions[1].IsActive = true;   // loose session
+        vm.Sessions[1].IsBusy          = true;   // loose session
+        vm.Sessions[1].HasUnseenOutput = true;
 
-        Assert.False(group.HasActivity);
+        Assert.Equal(SessionStatus.Seen, group.Status);
     }
 
     // ── Closing groups ──────────────────────────────────────────────────
