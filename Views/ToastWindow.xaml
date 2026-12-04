@@ -36,6 +36,10 @@
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
 
+            <!--
+                Glyph and colour are set by ToastWindow.Show from the NoticeKind, so the
+                values here are only what the designer shows.
+            -->
             <TextBlock x:Name="Glyph"
                        Grid.Column="0"
                        Text="⚠"

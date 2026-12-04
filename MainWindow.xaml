@@ -119,7 +119,6 @@
               Background="{StaticResource SidebarBrush}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="*"/>      <!-- session list -->
-                <RowDefinition Height="Auto"/>   <!-- clear-history btn -->
                 <RowDefinition Height="Auto"/>   <!-- new-group btn -->
                 <RowDefinition Height="Auto"/>   <!-- new-session btn -->
             </Grid.RowDefinitions>
@@ -195,6 +194,15 @@
                                                         RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                               CommandParameter="{Binding PlacementTarget.DataContext,
                                                         RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                    <!--
+                                        A Click handler rather than a command: clearing the
+                                        scrollback writes to the hosted terminal control,
+                                        which is view state the view-model has no handle on.
+                                        The handler reads its target from PlacementTarget,
+                                        the same row the bindings above use.
+                                    -->
+                                    <MenuItem Header="Clear History"
+                                              Click="ClearHistory_Click"/>
                                     <Separator/>
                                     <MenuItem Header="New Group from This"
                                               Command="{Binding PlacementTarget.Tag.CreateGroupFromSessionCommand,
@@ -365,7 +373,7 @@
                                            Text="{Binding Title}"
                                            Margin="5,0,0,0"
                                            FontSize="11"
-                                           FontWeight="SemiBold"
+                                           FontWeight="Bold"
                                            Foreground="{StaticResource TextBrush}"
                                            VerticalAlignment="Center"
                                            TextTrimming="CharacterEllipsis"/>
@@ -426,19 +434,8 @@
                            Visibility="Collapsed"/>
             </Canvas>
 
-            <!-- Clear-history button -->
-            <Button Grid.Row="1"
-                    Content="🗑  Clear History"
-                    Focusable="False"
-                    Height="36"
-                    FontSize="12"
-                    Style="{StaticResource GhostBtn}"
-                    BorderBrush="{StaticResource SepBrush}"
-                    BorderThickness="0,1,0,0"
-                    Click="ClearHistory_Click"/>
-
             <!-- New-group button -->
-            <Button Grid.Row="2"
+            <Button Grid.Row="1"
                     Content="🗂  New Group"
                     Focusable="False"
                     Height="36"
@@ -450,7 +447,7 @@
                     Command="{Binding CreateGroupCommand}"/>
 
             <!-- New-session button -->
-            <Button Grid.Row="3"
+            <Button Grid.Row="2"
                     Content="＋  New Session"
                     Focusable="False"
                     Height="40"

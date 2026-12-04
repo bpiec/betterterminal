@@ -1,9 +1,24 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Media.Animation;
 
 namespace BetterTerminal.Views;
+
+/// <summary>
+/// What a notice is reporting. Only the glyph and its colour differ — size, position, timing
+/// and the fact that it never takes activation are the same either way, because they are
+/// properties of "a notice over a terminal", not of the news it carries.
+/// </summary>
+public enum NoticeKind
+{
+    /// <summary>Something did not happen: ⚠ in <c>WarnBrush</c>.</summary>
+    Warning,
+
+    /// <summary>Something did: ✓ in <c>AccentBrush</c>.</summary>
+    Success,
+}
 
 /// <summary>
 /// A notice that slides up in the bottom-right corner of the work area, holds, and fades out.
@@ -67,10 +82,24 @@ public partial class ToastWindow : Window
     /// <summary>
     /// Shows <paramref name="message"/> at the given resting position (DIPs, from
     /// <c>WindowPlacementService.ToastPlacement</c>), replacing whatever is on screen.
+    ///
+    /// <para>The glyph comes from <paramref name="kind"/>. <c>AccentBrush</c> carries the
+    /// successful case rather than a new green: the palette has one warning colour and no
+    /// success colour, and inventing one for a notice that is on screen for 2.6 seconds
+    /// would add a colour to the app that nothing else uses.</para>
     /// </summary>
-    public void Show(string message, double restX, double restY)
+    public void Show(string message, double restX, double restY, NoticeKind kind = NoticeKind.Warning)
     {
         Message.Text = message;
+
+        var success = kind == NoticeKind.Success;
+        Glyph.Text = success ? "✓" : "⚠";
+
+        // TryFindResource, not FindResource: a notice is shown from the message-pump hook,
+        // where an exception terminates the process, so the one call here that could throw
+        // does not. A missing brush leaves the glyph in the colour the XAML set.
+        if (TryFindResource(success ? "AccentBrush" : "WarnBrush") is Brush brush)
+            Glyph.Foreground = brush;
 
         Left = restX;
         Top  = restY + SlideDistance;

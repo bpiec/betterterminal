@@ -367,7 +367,7 @@ Two consequences worth stating out loud:
   its group is collapsed — and it expands a collapsed group before selecting into it, because
   `SelectSession` would otherwise fall back to the group header and show no terminal at all.
 - **Chrome buttons carry `Focusable="False"`** (title bar, `+ New Session`, `New Group`,
-  `Clear History`, the row `✕`, the group chevron). A focused button would turn the next Space
+  the row `✕`, the group chevron). A focused button would turn the next Space
   or Enter into a click on it. The dialog buttons keep their focusability, which is why this
   is set per button in `MainWindow.xaml` and not on the shared styles in `App.xaml`.
 

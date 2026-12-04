@@ -559,7 +559,7 @@ public partial class MainWindow : Window
     /// Every failure path returns without a notice rather than throwing: this is reached from
     /// the message-pump hook, where an exception would terminate the process.
     /// </summary>
-    private void ShowNotice(string message)
+    private void ShowNotice(string message, NoticeKind kind = NoticeKind.Warning)
     {
         const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
 
@@ -600,7 +600,7 @@ public partial class MainWindow : Window
         // Owner, so the notice closes with the main window: WPF's default ShutdownMode is
         // OnLastWindowClose, and a visible notice would otherwise keep the process alive.
         _toast ??= new ToastWindow { Owner = this };
-        _toast.Show(message, spot.X, spot.Y);
+        _toast.Show(message, spot.X, spot.Y, kind);
     }
 
     // ── Window controls ──────────────────────────────────────────────────
@@ -618,11 +618,42 @@ public partial class MainWindow : Window
 
     // ── Clear history ───────────────────────────────────────────────────
 
+    /// <summary>
+    /// The session row a context-menu item was opened on.
+    ///
+    /// The menu is declared inside a <c>DataTemplate</c>, so it is not in the visual tree;
+    /// its target is read through <c>PlacementTarget</c>, which is how the command bindings
+    /// in <c>MainWindow.xaml</c> reach the same row.
+    /// </summary>
+    private static SessionViewModel? ContextMenuSession(object sender)
+        => (sender as MenuItem)?.Parent is ContextMenu menu && menu.PlacementTarget is FrameworkElement target
+            ? target.DataContext as SessionViewModel
+            : null;
+
+    /// <summary>
+    /// Purges one session's scrollback — and says so, because the sequence it sends erases
+    /// only the lines <i>above</i> the viewport. The visible screen, the prompt and the cursor
+    /// are all left exactly as they were, so a successful clear looks identical to a click
+    /// that did nothing at all: the one observable difference is that scrolling up no longer
+    /// reaches the old output. The notice is what tells the two apart.
+    ///
+    /// The target is the row the menu was opened on, <b>not</b> <c>ActiveSession</c>: a
+    /// right-click names its own session, and that session may be a hidden one. Clearing it
+    /// works anyway — inactive terminals are <c>Hidden</c>, not <c>Collapsed</c>, so the
+    /// control and its buffer are alive — and <c>WriteToUITerminal</c> does not pass through
+    /// <c>InterceptOutputToUITerminal</c>, so the row does not flash as if the shell had
+    /// produced output.
+    /// </summary>
     private void ClearHistory_Click(object sender, RoutedEventArgs e)
     {
-        if (_vm.ActiveSession is not { } session) return;
-        if (!_terminals.TryGetValue(session.Id, out var term)) return;
-        if (term.ConPTYTerm is null) return;
+        if (ContextMenuSession(sender) is not { } session
+            || !_terminals.TryGetValue(session.Id, out var term)
+            || term.ConPTYTerm is null)
+        {
+            // Reachable before the control is loaded: a session has no ConPTYTerm until then.
+            ShowNotice("This session is not ready yet.");
+            return;
+        }
 
         // Send the CSI 3 J escape sequence directly to the terminal renderer
         // via WriteToUITerminal.  This bypasses the shell entirely — nothing
@@ -630,6 +661,15 @@ public partial class MainWindow : Window
         // scrollback buffer while leaving visible content untouched.
         var seq = TerminalHistoryService.BuildClearSequence();
         term.ConPTYTerm.WriteToUITerminal(seq.AsSpan());
+
+        ShowNotice("Scrollback cleared.", NoticeKind.Success);
+
+        // The menu held the keyboard while it was open and restores focus as it closes —
+        // which happens after this handler returns, so a direct call here would be undone by
+        // it. Nothing else refocuses on this path: clearing a scrollback changes nothing in
+        // the view-model, so UpdateVisibility never runs, and a right-click does not reach
+        // the sidebar's mouse-up handler either.
+        Dispatcher.BeginInvoke(FocusActiveTerminal);
     }
 
     // ── Drag-and-drop reordering ─────────────────────────────────────────
