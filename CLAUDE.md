@@ -29,7 +29,7 @@ dotnet test
 
 Test project: `BetterTerminal.Tests/` (separate `.csproj`, excluded from the main project's SDK glob via `<Compile Remove="BetterTerminal.Tests\**\*"/>`).
 
-353 tests total — all must pass before merging.
+366 tests total — all must pass before merging.
 
 ```powershell
 # Single test class / namespace
@@ -66,7 +66,8 @@ BetterTerminal/
 │   │                                 WorkingDirectory, HasCustomTitle, ToModel()
 │   ├── SessionGroupViewModel.cs    — Title, IsExpanded, SessionCount, Status,
 │   │                                 ToModel(order)
-│   ├── SidebarLayout.cs            — BuildRows(): groups + sessions → flat row list
+│   ├── SidebarLayout.cs            — BuildRows(): groups + sessions → flat row list;
+│   │                                 SessionOrder(): the same order without headers (Ctrl+Tab)
 │   └── SidebarDrop.cs              — Resolve(): drop row index → (group, Sessions index)
 ├── Views/
 │   ├── RenameDialog.xaml/.cs       — SizeToContent=Height modal; IsDefault/IsCancel buttons
@@ -95,12 +96,12 @@ BetterTerminal/
 │   └── WorkspaceStore.cs           — Load/Save/TrySave, %APPDATA% path, atomic write
 ├── Controls/                       — empty (future)
 └── BetterTerminal.Tests/
-    ├── ViewModels/MainViewModelTests.cs      — 26 tests
+    ├── ViewModels/MainViewModelTests.cs      — 33 tests
     ├── ViewModels/SessionViewModelTests.cs   — 17 tests
     ├── ViewModels/MainViewModelPersistenceTests.cs — 15 tests
     ├── ViewModels/MainViewModelGroupPersistenceTests.cs — 13 tests
     ├── ViewModels/MainViewModelGroupTests.cs — 51 tests
-    ├── ViewModels/SidebarLayoutTests.cs      — 12 tests
+    ├── ViewModels/SidebarLayoutTests.cs      — 18 tests
     ├── ViewModels/SidebarDropTests.cs        — 14 tests
     ├── Services/ClipboardAccessTests.cs      — 12 tests
     ├── Services/OscTitleParserTests.cs        — 17 tests
@@ -299,6 +300,16 @@ from `Sessions` and no shell dies.
   (each header followed by its members), then ungrouped sessions. A collapsed group
   contributes its header only; a session with a stale `GroupId` renders as ungrouped so it
   can never become invisible.
+- **`Sessions` order is not sidebar order**, and anything that means "the next session" has
+  to say which it wants. `Sessions` is creation order, so a session moved or added into a
+  group keeps its place in that list while its row is drawn up under the group header.
+  `SidebarLayout.SessionOrder()` is `BuildRows()` with the headers dropped and collapsed
+  groups still contributing their members — top-to-bottom sidebar order over every session.
+  Both places that mean "the session next to this one" read it: `CycleSession` steps through
+  it, and `CloseSession` takes the closed row's position in it to pick the replacement. Both
+  also expand a collapsed target group first, so every path that changes which session is
+  shown leaves a terminal on screen rather than a header and an empty area — the same rule
+  `+` follows.
 - Rows are the **existing view-model instances**, not wrappers, and the ListBox picks a
   template per type (`DataTemplate DataType=...` in `ListBox.Resources`). That keeps
   `ListBox.SelectedItem` working, so a group header is selectable like any other row.
@@ -417,9 +428,12 @@ Two consequences worth stating out loud:
 - **The sidebar is no longer keyboard-navigable.** Focus returns to the terminal as soon as a
   row is clicked, so arrows never reach the ListBox. `Ctrl+Tab` / `Ctrl+Shift+Tab` →
   `MainViewModel.CycleSession(±1)` is the only way to change sessions from the keyboard. It
-  walks `Sessions` rather than the visible rows, so a session is never unreachable because
-  its group is collapsed — and it expands a collapsed group before selecting into it, because
-  `SelectSession` would otherwise fall back to the group header and show no terminal at all.
+  steps through `SidebarLayout.SessionOrder()` — top-to-bottom as drawn, which is the only
+  order a user can predict; walking `Sessions` instead moved the selection in creation order,
+  so grouping a session made Ctrl+Tab look like it jumped around by age. Sessions in a
+  collapsed group are still in that order, so none is unreachable from the keyboard, and the
+  group is expanded before selecting into it because `SelectSession` would otherwise fall
+  back to the group header and show no terminal at all.
 - **Chrome buttons carry `Focusable="False"`** (title bar, `+ New Session`, `New Group`,
   the row `✕`, the group chevron). A focused button would turn the next Space
   or Enter into a click on it. The dialog buttons keep their focusability, which is why this

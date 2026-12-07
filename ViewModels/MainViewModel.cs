@@ -111,13 +111,27 @@ public partial class MainViewModel : ObservableObject
         _                                                      => null,
     };
 
+    /// <summary>
+    /// Closes <paramref name="session"/> and, if it was the one on screen, shows the row that
+    /// takes its place in the sidebar — the next one down, or the last session when it was
+    /// the bottom row.
+    ///
+    /// <para>"Which row takes its place" is asked of
+    /// <see cref="SidebarLayout.SessionOrder"/>, not of <see cref="Sessions"/>: the two
+    /// disagree as soon as anything is grouped, so closing the shown session used to jump the
+    /// selection to a session somewhere else entirely — the same surprise
+    /// <see cref="CycleSession"/> had. A collapsed group is opened when the replacement lives
+    /// inside one, so closing a session always leaves a terminal on screen rather than a
+    /// group header and an empty area.</para>
+    /// </summary>
     [RelayCommand]
     private void CloseSession(SessionViewModel? session)
     {
-        if (session is null) return;
+        if (session is null || !Sessions.Contains(session)) return;
 
-        int idx = Sessions.IndexOf(session);
-        if (idx < 0) return;
+        // Where the closed session sat on screen. Taken before the removal, because
+        // afterwards there is nothing left to locate.
+        int row = SidebarLayout.SessionOrder(Sessions, Groups).IndexOf(session);
 
         // Only take over the selection if this session was the one on screen. Closing a
         // background session from the context menu must not move the selection — in
@@ -134,8 +148,13 @@ public partial class MainViewModel : ObservableObject
             return;
         }
 
-        // The session that now occupies the same slot, or the last one.
-        SelectSession(Sessions[Math.Clamp(idx, 0, Sessions.Count - 1)]);
+        var order  = SidebarLayout.SessionOrder(Sessions, Groups);
+        var target = order[Math.Clamp(row, 0, order.Count - 1)];
+
+        if (GroupOf(target) is { IsExpanded: false } group)
+            group.IsExpanded = true;
+
+        SelectSession(target);
     }
 
     [RelayCommand]
@@ -146,18 +165,24 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Moves to the next session in <see cref="Sessions"/> order, or the previous one when
+    /// Moves to the next session down the sidebar, or the previous one when
     /// <paramref name="delta"/> is negative, wrapping at both ends. This is what Ctrl+Tab
     /// does, and it is the only way to change sessions from the keyboard now that Tab is
     /// forwarded to the shell.
     ///
-    /// Two cases decide the shape of this method:
+    /// Three cases decide the shape of this method:
     ///
-    /// It cycles <see cref="Sessions"/> rather than the visible rows, so a session can never
-    /// be unreachable from the keyboard just because somebody collapsed its group. That means
-    /// it may land on a session with no row of its own, and
-    /// <see cref="SelectSession"/> would then fall back to selecting the group header — which
-    /// shows no terminal at all. So a collapsed group is opened first, exactly as "+" does.
+    /// It steps through <see cref="SidebarLayout.SessionOrder"/>, not <see cref="Sessions"/>.
+    /// Those two agree only while nothing is grouped: <see cref="Sessions"/> is creation
+    /// order, so a session added to a group sits at the end of it while its row is drawn in
+    /// the middle of the sidebar. Cycling that collection therefore moved the selection in an
+    /// order that looked like "newest first" rather than top-to-bottom.
+    ///
+    /// It still covers sessions inside collapsed groups, so a session can never be
+    /// unreachable from the keyboard just because somebody collapsed its group. That means it
+    /// may land on a session with no row of its own, and <see cref="SelectSession"/> would
+    /// then fall back to selecting the group header — which shows no terminal at all. So a
+    /// collapsed group is opened first, exactly as "+" does.
     ///
     /// A null <see cref="ActiveSession"/> (a group header is selected, or nothing is) has no
     /// position to step from, so the walk starts at whichever end the direction implies
@@ -167,13 +192,15 @@ public partial class MainViewModel : ObservableObject
     {
         if (Sessions.Count == 0 || delta == 0) return;
 
-        int current = ActiveSession is { } active ? Sessions.IndexOf(active) : -1;
+        var order = SidebarLayout.SessionOrder(Sessions, Groups);
+
+        int current = ActiveSession is { } active ? order.IndexOf(active) : -1;
 
         int next = current < 0
-            ? (delta > 0 ? 0 : Sessions.Count - 1)
-            : (((current + delta) % Sessions.Count) + Sessions.Count) % Sessions.Count;
+            ? (delta > 0 ? 0 : order.Count - 1)
+            : (((current + delta) % order.Count) + order.Count) % order.Count;
 
-        var target = Sessions[next];
+        var target = order[next];
 
         if (GroupOf(target) is { IsExpanded: false } group)
             group.IsExpanded = true;

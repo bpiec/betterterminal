@@ -49,6 +49,40 @@ public static class SidebarLayout
     }
 
     /// <summary>
+    /// The sessions in sidebar order: <see cref="BuildRows"/> without the headers and
+    /// without the collapse rule — every session appears exactly once, grouped ones first
+    /// in <c>Groups</c> order, then the ungrouped ones.
+    ///
+    /// <para>This is the order Ctrl+Tab walks. <c>Sessions</c> order cannot be used for
+    /// that: it is creation order within a group, so a session added to a group is appended
+    /// to the end of <c>Sessions</c> while its row appears in the middle of the sidebar, and
+    /// cycling then jumps around the list seemingly by age. Collapsed groups are included
+    /// precisely because a session must never become unreachable from the keyboard.</para>
+    /// </summary>
+    public static List<SessionViewModel> SessionOrder(
+        IEnumerable<SessionViewModel>      sessions,
+        IEnumerable<SessionGroupViewModel> groups)
+    {
+        var sessionList = sessions as IReadOnlyList<SessionViewModel>      ?? sessions.ToList();
+        var groupList   = groups   as IReadOnlyList<SessionGroupViewModel> ?? groups.ToList();
+
+        var ordered  = new List<SessionViewModel>(sessionList.Count);
+        var knownIds = new HashSet<Guid>(groupList.Count);
+        foreach (var group in groupList) knownIds.Add(group.Id);
+
+        foreach (var group in groupList)
+            foreach (var session in sessionList)
+                if (session.GroupId == group.Id)
+                    ordered.Add(session);
+
+        foreach (var session in sessionList)
+            if (session.GroupId is null || !knownIds.Contains(session.GroupId.Value))
+                ordered.Add(session);
+
+        return ordered;
+    }
+
+    /// <summary>
     /// True when <paramref name="session"/> is drawn inside a group (and so indented),
     /// given the groups that currently exist. A dangling GroupId counts as ungrouped,
     /// matching <see cref="BuildRows"/>.

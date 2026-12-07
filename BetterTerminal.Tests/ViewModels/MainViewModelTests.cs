@@ -168,6 +168,76 @@ public class MainViewModelTests
     }
 
     [Fact]
+    public void CycleSession_WalksTheSidebarTopDown_NotTheCreationOrder()
+    {
+        // The reported symptom: Sessions is creation order, so a session put into a group
+        // stays at the end of it while its row moves up under the group header. Cycling
+        // Sessions therefore jumped around the sidebar, roughly newest-first.
+        var vm = WithSessions(3);
+        var (first, second, third) = (vm.Sessions[0], vm.Sessions[1], vm.Sessions[2]);
+
+        vm.CreateGroupCommand.Execute(null);
+        vm.MoveSessionToGroup(third, vm.Groups[0]);   // drawn first, still last in Sessions
+
+        // Sidebar now reads: [Group] third, first, second.
+        vm.SelectedRow = third;
+
+        vm.CycleSession(1);
+        Assert.Same(first, vm.ActiveSession);
+
+        vm.CycleSession(1);
+        Assert.Same(second, vm.ActiveSession);
+
+        vm.CycleSession(1);
+        Assert.Same(third, vm.ActiveSession);        // wraps to the top row
+    }
+
+    [Fact]
+    public void CycleSession_Backward_WalksTheSidebarBottomUp()
+    {
+        var vm = WithSessions(3);
+        var (first, second, third) = (vm.Sessions[0], vm.Sessions[1], vm.Sessions[2]);
+
+        vm.CreateGroupCommand.Execute(null);
+        vm.MoveSessionToGroup(third, vm.Groups[0]);
+
+        // Sidebar reads: [Group] third, first, second.
+        vm.SelectedRow = first;
+
+        vm.CycleSession(-1);
+        Assert.Same(third, vm.ActiveSession);
+
+        vm.CycleSession(-1);
+        Assert.Same(second, vm.ActiveSession);        // wraps to the bottom row
+    }
+
+    [Fact]
+    public void CycleSession_VisitsEverySessionOncePerLap()
+    {
+        // Two groups and a loose session: the order must be a permutation of Sessions, so
+        // nothing is skipped and nothing is visited twice before the lap closes.
+        var vm = WithSessions(4);
+        vm.CreateGroupCommand.Execute(null);
+        vm.CreateGroupCommand.Execute(null);
+        vm.MoveSessionToGroup(vm.Sessions[3], vm.Groups[0]);
+        vm.MoveSessionToGroup(vm.Sessions[0], vm.Groups[1]);
+
+        vm.SelectedRow = vm.Sessions[0];
+        var visited = new List<SessionViewModel> { vm.ActiveSession! };
+
+        for (int i = 0; i < vm.Sessions.Count - 1; i++)
+        {
+            vm.CycleSession(1);
+            visited.Add(vm.ActiveSession!);
+        }
+
+        Assert.Equal(vm.Sessions.OrderBy(s => s.Id).ToList(), visited.OrderBy(s => s.Id).ToList());
+
+        vm.CycleSession(1);
+        Assert.Same(visited[0], vm.ActiveSession);
+    }
+
+    [Fact]
     public void CycleSession_NeverAddsOrRemovesSessions()
     {
         // The invariant the whole sidebar design rests on: Sessions drives ConPTY terminal
@@ -263,6 +333,80 @@ public class MainViewModelTests
         vm.CloseSessionCommand.Execute(t1);   // close T1 while T2 is active
 
         Assert.Same(t2, vm.ActiveSession);
+    }
+
+    [Fact]
+    public void CloseSession_PicksTheNeighbourBelowItOnScreen_NotInSessionsOrder()
+    {
+        // Same root cause as the Ctrl+Tab bug: the grouped session is last in Sessions but
+        // first on screen, so the replacement for the closed row has to come from sidebar
+        // order. Sidebar reads: [Group] third, first, second.
+        var vm = WithSessions(3);
+        var (first, second, third) = (vm.Sessions[0], vm.Sessions[1], vm.Sessions[2]);
+
+        vm.CreateGroupCommand.Execute(null);
+        vm.MoveSessionToGroup(third, vm.Groups[0]);
+
+        vm.SelectedRow = third;
+        vm.CloseSessionCommand.Execute(third);      // top row closed
+
+        Assert.Same(first, vm.ActiveSession);       // the row that moved up into its place
+    }
+
+    [Fact]
+    public void CloseSession_TheBottomRow_FallsBackToTheNewBottomRow()
+    {
+        var vm = WithSessions(3);
+        var (first, second, third) = (vm.Sessions[0], vm.Sessions[1], vm.Sessions[2]);
+
+        vm.CreateGroupCommand.Execute(null);
+        vm.MoveSessionToGroup(third, vm.Groups[0]);
+
+        // Sidebar reads: [Group] third, first, second — so "second" is the bottom row.
+        vm.SelectedRow = second;
+        vm.CloseSessionCommand.Execute(second);
+
+        Assert.Same(first, vm.ActiveSession);
+    }
+
+    [Fact]
+    public void CloseSession_OpensACollapsedGroupRatherThanShowingNoTerminal()
+    {
+        // The replacement row lives in a collapsed group, which has no row for it --
+        // SelectSession would fall back to the header and blank the terminal area. Closing a
+        // session must still leave something on screen, exactly as "+" and Ctrl+Tab do.
+        var vm = WithSessions(2);
+        var (shown, hidden) = (vm.Sessions[0], vm.Sessions[1]);
+
+        vm.CreateGroupCommand.Execute(null);
+        vm.MoveSessionToGroup(hidden, vm.Groups[0]);
+        vm.Groups[0].IsExpanded = false;
+
+        vm.SelectedRow = shown;
+        vm.CloseSessionCommand.Execute(shown);
+
+        Assert.True(vm.Groups[0].IsExpanded);
+        Assert.Same(hidden, vm.ActiveSession);
+        Assert.Same(hidden, vm.SelectedRow);
+    }
+
+    [Fact]
+    public void CloseSession_ABackgroundSession_LeavesCollapsedGroupsAlone()
+    {
+        // Nothing on screen changed, so nothing should open: the group is only expanded as a
+        // consequence of having to show a replacement.
+        var vm = WithSessions(3);
+        var shown = vm.Sessions[0];
+
+        vm.CreateGroupCommand.Execute(null);
+        vm.MoveSessionToGroup(vm.Sessions[1], vm.Groups[0]);
+        vm.Groups[0].IsExpanded = false;
+
+        vm.SelectedRow = shown;
+        vm.CloseSessionCommand.Execute(vm.Sessions[2]);   // a background session
+
+        Assert.False(vm.Groups[0].IsExpanded);
+        Assert.Same(shown, vm.ActiveSession);
     }
 
     [Fact]
