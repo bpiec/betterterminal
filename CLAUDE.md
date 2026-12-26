@@ -29,7 +29,7 @@ dotnet test
 
 Test project: `BetterTerminal.Tests/` (separate `.csproj`, excluded from the main project's SDK glob via `<Compile Remove="BetterTerminal.Tests\**\*"/>`).
 
-366 tests total — all must pass before merging.
+501 tests total — all must pass before merging.
 
 ```powershell
 # Single test class / namespace
@@ -77,10 +77,14 @@ BetterTerminal/
 ├── Services/
 │   ├── ClipboardAccess.cs          — TrySetText/TryGetText: copy+paste that cannot kill
 │   │                                 the message pump
+│   ├── KittyKeyboardState.cs       — Process(): Kitty keyboard protocol stacks, one per screen,
+│   │                                 fed from the output stream; returns the reply to a query
+│   ├── KittyKeyEncoder.cs          — Encode(): key + modifiers → CSI u under flag 1, null otherwise
 │   ├── OscTitleParser.cs           — ParseOscTitle(): extracts OSC 0/2 titles, handles fragmentation
 │   ├── OscBuffering.cs             — EarliestPartial(): one buffer shared by both OSC parsers
 │   ├── OscCwdParser.cs             — ParseOscCwd(): OSC 9;9 / OSC 7 directory reports
 │   ├── ShellIntegration.cs         — per-shell hook injected to make sessions report their directory
+│   ├── ShellChildProcesses.cs      — CaptureExit(): has the program running in the shell exited?
 │   ├── ShellProcessInspector.cs    — GetWorkingDirectory(): reads a shell process's cwd from its PEB
 │   ├── ShellCommandLine.cs         — Build(): shell + working directory → command line
 │   ├── ShellLocator.cs             — Resolve(): pwsh → powershell.exe → cmd.exe
@@ -104,10 +108,13 @@ BetterTerminal/
     ├── ViewModels/SidebarLayoutTests.cs      — 18 tests
     ├── ViewModels/SidebarDropTests.cs        — 14 tests
     ├── Services/ClipboardAccessTests.cs      — 12 tests
+    ├── Services/KittyKeyboardStateTests.cs   — 49 tests
+    ├── Services/KittyKeyEncoderTests.cs      — 83 tests
     ├── Services/OscTitleParserTests.cs        — 17 tests
     ├── Services/OscCwdParserTests.cs         — 25 tests
     ├── Services/OscBufferingTests.cs         — 7 tests
     ├── Services/ShellIntegrationTests.cs     — 7 tests (spawn real shells)
+    ├── Services/ShellChildProcessesTests.cs  — 3 tests (spawn real shells)
     ├── Services/ShellProcessInspectorTests.cs — 13 tests
     ├── Services/ShellCommandLineTests.cs     — 18 tests
     ├── Services/ShellLocatorTests.cs         — 8 tests
@@ -409,7 +416,8 @@ distinction is the whole design:
 - Forwarding keys through `WriteToTerm` would mean reimplementing that whole translation
   layer, and the first casualties would be the AltGr characters on every layout outside the
   US. So `OnThreadPreprocessMessage` forwards only what WPF would otherwise steal: Tab,
-  Ctrl+C / Ctrl+Shift+C, Ctrl+V, and Ctrl+Tab.
+  Ctrl+C / Ctrl+Shift+C, Ctrl+V, and Ctrl+Tab — plus, once an application has asked for the
+  Kitty keyboard protocol, the keys that protocol re-encodes (see below).
 
 `FocusActiveTerminal` is called from everywhere focus can drift: `UpdateVisibility` (session
 switched), `Window.Activated` (startup and Alt+Tab back into the window), `term.Loaded` (a
@@ -450,6 +458,35 @@ It used to be gated on a `_anyTerminalHasFocus` flag fed by `GotKeyboardFocus`. 
 gone: focus inside an `HwndHost` cannot be tracked reliably (the same reason paste never
 trusted it), so every path that left focus on the sidebar or a button turned Tab back into
 WPF focus traversal.
+
+### Kitty keyboard protocol
+
+In the legacy encoding Enter and Shift+Enter are the same byte. An application that wants to
+tell them apart enables the [Kitty protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
+through its output; Claude Code sends `CSI ? u` at startup and, **only if that is answered**,
+`CSI > 5 u`. There is therefore nothing app-specific here, and with flags 0 nothing changes.
+
+- `KittyKeyboardState` reads the output stream and holds the flags. Only flag 1 changes the
+  encoding; the others are stored and reported.
+- The query is answered **synchronously in `InterceptOutputToUITerminal`**. Applications send
+  `CSI ? u` followed by `CSI c` and take "device attributes came first" as "not supported", so
+  going through the dispatcher would lose that race.
+- `KittyKeyEncoder` returns null for everything flag 1 leaves alone, and those keys take the
+  normal path through the terminal control. Do not extend it to text: that is dead keys, IME
+  and AltGr again. Left Ctrl+Alt counts as AltGr whenever the layout has a character there
+  (Polish Ctrl+Alt+A is `ą`).
+- **The app's own shortcuts win**: Ctrl+Tab and Ctrl+Shift+Tab switch sessions, Ctrl+C with a
+  selection copies, Ctrl+V with text pastes. The encoder knows `CSI 9 ; 5 u`, but it is never
+  sent, because Ctrl+Tab is the only keyboard route between sessions.
+- A program that dies without popping its flags would leave the shell receiving escape codes.
+  `ShellChildProcesses` watches the shell's direct children as they were at the push, and the
+  stacks are cleared once all of them are gone. A program started from a *nested* shell is not
+  noticed, because that shell is the direct child.
+
+ConPTY is not in the way. The bundled `x64\OpenConsole.exe` (1.22.2503.14001, not the system
+conhost) forwards these sequences verbatim in both directions. It asks for win32-input-mode
+(`CSI ? 9001 h`), which `EasyTerminalControl` has on by default, and accepts raw `CSI u` input
+alongside it.
 
 ### OSC title parsing
 
@@ -764,11 +801,15 @@ there so it can be.
 
 ### Alt combinations are WM_SYSKEYDOWN, which is what protects Alt+F4
 
-`OnThreadPreprocessMessage` filters on `msg.message != WM_KEYDOWN` (`0x0100`) and returns.
-That exclusion is load-bearing rather than incidental: **every** Alt combination arrives as
-`WM_SYSKEYDOWN` (`0x0104`) instead, so Alt+F4, Alt+Space and Alt+Enter are never seen by the
-hook and keep belonging to Windows. Widening the filter to catch "all keys" would swallow
-them — and since the terminal owns the keyboard through focus, there is no reason to.
+**Every** Alt combination arrives as `WM_SYSKEYDOWN` (`0x0104`) rather than `WM_KEYDOWN`, and
+`OnThreadPreprocessMessage` keeps the two apart on purpose. The shortcuts look at `WM_KEYDOWN`
+only. A `WM_SYSKEYDOWN` is offered to nothing but the Kitty encoder, which declines Alt+F4 and
+Alt+Space and declines everything until an application enables the protocol. Handling "all
+keys" in one branch would swallow the combinations that belong to Windows.
+
+When the encoder does take one, the hook also swallows the following **Alt release**. Windows
+opens the window menu when Alt is released with no key pressed in between, and it never saw
+the key that went to the shell.
 
 The sequences Windows reserves never reach the app at all, so nothing here can break them:
 Alt+Tab, Alt+Shift+Tab, Alt+Esc, Ctrl+Esc, Ctrl+Shift+Esc, Ctrl+Alt+Del, every `Win+*`

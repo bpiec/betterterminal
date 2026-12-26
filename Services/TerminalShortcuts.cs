@@ -40,6 +40,8 @@ public static class TerminalShortcuts
     public const int VkControl  = 0x11;
     public const int VkC        = 0x43;
     public const int VkV        = 0x56;
+    public const int VkAlt      = 0x12;   // VK_MENU, either Alt
+    public const int VkLeftAlt  = 0xA4;   // VK_LMENU
     public const int VkRightAlt = 0xA5;   // VK_RMENU
 
     /// <param name="virtualKey">The <c>WM_KEYDOWN</c> virtual-key code.</param>

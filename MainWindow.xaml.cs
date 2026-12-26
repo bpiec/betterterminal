@@ -1,6 +1,7 @@
 ﻿using System.Collections.Concurrent;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -23,6 +24,17 @@ public partial class MainWindow : Window
 
     [DllImport("user32.dll")]
     private static extern short GetKeyState(int nVirtKey);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint MapVirtualKey(uint uCode, uint uMapType);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetKeyboardState(byte[] lpKeyState);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int ToUnicode(
+        uint wVirtKey, uint wScanCode, byte[] lpKeyState, [Out] char[] pwszBuff, int cchBuff, uint wFlags);
 
     [DllImport("user32.dll")]
     private static extern IntPtr SetFocus(IntPtr hWnd);
@@ -78,6 +90,13 @@ public partial class MainWindow : Window
     // Per-session buffer for partial OSC title sequences split across ConPTY chunks.
     // ConcurrentDictionary because ConPTY callbacks run on per-session background threads.
     private readonly ConcurrentDictionary<Guid, string> _oscBuffers = new();
+
+    // Kitty keyboard protocol flags per session: written by the session's ConPTY thread, read
+    // here on key presses. Touched as a dictionary by the UI thread only.
+    private readonly Dictionary<Guid, KittyKeyboardState> _kittyStates = new();
+
+    // An Alt combination was written to the shell, so Windows must not see the Alt release.
+    private bool _swallowAltRelease;
 
     private SessionViewModel? _draggedSession;
     private Point             _dragStartPoint;
@@ -182,9 +201,30 @@ public partial class MainWindow : Window
                 FocusActiveTerminal();
 
             if (term.ConPTYTerm is not { } pty) return;
+
+            // Loaded can fire again for the same control; the flags belong to the session.
+            if (!_kittyStates.TryGetValue(session.Id, out var kitty))
+                _kittyStates[session.Id] = kitty = new KittyKeyboardState(
+                    () => ShellProcessInspector.GetPid(pty.Process) is { } pid
+                        ? ShellChildProcesses.CaptureExit(pid)
+                        : null);
+
             pty.InterceptOutputToUITerminal = (ref Span<char> output) =>
             {
                 if (output.Length == 0) return;
+
+                // Answered here rather than through the dispatcher, because order matters: an
+                // application detects the protocol by sending this query followed by a device
+                // attributes request, and reads "attributes came first" as "not supported".
+                // The terminal answers the latter as soon as this callback returns.
+                if (kitty.Process(output) is { } reply)
+                {
+                    try { pty.WriteToTerm(reply); }
+                    catch (Exception e) when (e is IOException or ObjectDisposedException)
+                    {
+                        // The shell exited after asking. Nobody is left to answer.
+                    }
+                }
 
                 // Resolve the OSC title and the OSC 9;9 directory report, handling sequences
                 // split across chunks. Both parsers scan the same text and each ignores what
@@ -322,6 +362,7 @@ public partial class MainWindow : Window
         }
 
         _oscBuffers.TryRemove(session.Id, out _);
+        _kittyStates.Remove(session.Id);
     }
 
     /// <summary>
@@ -454,14 +495,36 @@ public partial class MainWindow : Window
     {
         if (handled || !IsActive) return;
 
-        // WM_KEYDOWN only, and that exclusion is load-bearing: every Alt combination arrives
-        // as WM_SYSKEYDOWN (0x0104) instead, so Alt+F4, Alt+Space and Alt+Enter are never
-        // seen here and keep belonging to Windows. Widening this filter would swallow them.
-        const int WM_KEYDOWN = 0x0100;
+        const int WM_KEYDOWN    = 0x0100;
+        const int WM_KEYUP      = 0x0101;
+        const int WM_SYSKEYDOWN = 0x0104;
+        const int WM_SYSKEYUP   = 0x0105;
+
+        if (_swallowAltRelease && (int)msg.wParam == TerminalShortcuts.VkAlt)
+        {
+            // Windows opens the window menu when Alt is released with no key pressed in
+            // between, and it never saw the key that was written to the shell below.
+            handled            = msg.message is WM_KEYUP or WM_SYSKEYUP;
+            _swallowAltRelease = !handled && msg.message == WM_SYSKEYDOWN && WasAlreadyDown(msg);
+            if (handled) return;
+        }
+
+        // Every Alt combination arrives as WM_SYSKEYDOWN, and that separation is load-bearing:
+        // Alt+F4 and Alt+Space belong to Windows. The only thing that may claim one is the
+        // Kitty encoder, which declines both and does nothing until an application opts in.
+        if (msg.message == WM_SYSKEYDOWN)
+        {
+            if (_vm.ActiveSession is { } shown
+                && _terminals.TryGetValue(shown.Id, out var target)
+                && TryWriteKittyKey(shown, target, msg))
+            {
+                handled            = true;
+                _swallowAltRelease = true;
+            }
+            return;
+        }
 
         if (msg.message != WM_KEYDOWN) return;
-
-        static bool IsDown(int vk) => (GetKeyState(vk) & 0x8000) != 0;
 
         var shortcut = TerminalShortcuts.Resolve(
             virtualKey:        (int)msg.wParam,
@@ -479,9 +542,6 @@ public partial class MainWindow : Window
         // the keyboard.
         switch (shortcut)
         {
-            case TerminalShortcut.None:
-                return;
-
             case TerminalShortcut.NextSession:
                 _vm.CycleSession(1);
                 handled = true;
@@ -496,13 +556,10 @@ public partial class MainWindow : Window
         if (_vm.ActiveSession is not { } session) return;
         if (!_terminals.TryGetValue(session.Id, out var term)) return;
 
+        // Copying a selection and pasting text are this app's own shortcuts and win over the
+        // protocol, as they do in other terminals.
         switch (shortcut)
         {
-            case TerminalShortcut.ForwardTab:
-                term.ConPTYTerm?.WriteToTerm("\t");
-                handled = true;
-                break;
-
             case TerminalShortcut.CopyOrInterrupt:
             case TerminalShortcut.CopyOnly:
                 var selected = term.Terminal?.GetSelectedText();
@@ -521,12 +578,7 @@ public partial class MainWindow : Window
                         ShowNotice("Clipboard is busy – nothing was copied.");
 
                     handled = true;
-                }
-                else if (shortcut == TerminalShortcut.CopyOrInterrupt)
-                {
-                    // No selection -> send interrupt (ETX).
-                    term.ConPTYTerm?.WriteToTerm("\x03");
-                    handled = true;
+                    return;
                 }
                 break;
 
@@ -536,9 +588,90 @@ public partial class MainWindow : Window
                 {
                     term.ConPTYTerm?.WriteToTerm(text);
                     handled = true;
+                    return;
                 }
                 break;
         }
+
+        // Otherwise the key is the application's, in the encoding it asked for.
+        if (TryWriteKittyKey(session, term, msg))
+        {
+            handled = true;
+            return;
+        }
+
+        switch (shortcut)
+        {
+            case TerminalShortcut.ForwardTab:
+                term.ConPTYTerm?.WriteToTerm("\t");
+                handled = true;
+                break;
+
+            case TerminalShortcut.CopyOrInterrupt:
+                // No selection -> send interrupt (ETX).
+                term.ConPTYTerm?.WriteToTerm("\x03");
+                handled = true;
+                break;
+        }
+    }
+
+    private static bool IsDown(int vk) => (GetKeyState(vk) & 0x8000) != 0;
+
+    /// <summary>Bit 30 of a key message: set when the message is an auto-repeat.</summary>
+    private static bool WasAlreadyDown(in MSG msg) => ((long)msg.lParam & (1L << 30)) != 0;
+
+    /// <summary>
+    /// Whether the layout turns this key, with the modifiers held now, into a printable
+    /// character or a dead key.
+    /// </summary>
+    private static bool TypesText(in MSG msg)
+    {
+        // Without this flag the call would consume a pending dead key.
+        const uint LeaveKeyboardStateAlone = 0x4;
+
+        var state     = new byte[256];
+        var character = new char[8];
+        if (!GetKeyboardState(state)) return false;
+
+        int count = ToUnicode((uint)msg.wParam, (uint)((long)msg.lParam >> 16) & 0xFF,
+            state, character, character.Length, LeaveKeyboardStateAlone);
+
+        return count < 0 || (count > 0 && !char.IsControl(character[0]));
+    }
+
+    /// <summary>
+    /// Writes the key to the shell in the Kitty protocol's encoding, if the application in the
+    /// session enabled it and it changes this key. False leaves the key to the usual path.
+    /// </summary>
+    private bool TryWriteKittyKey(SessionViewModel session, EasyTerminalControl term, in MSG msg)
+    {
+        const uint MAPVK_VK_TO_CHAR = 2;
+        const uint DeadKey          = 0x80000000;
+
+        if (Keyboard.FocusedElement is TextBox) return false;
+        if (term.ConPTYTerm is not { } pty) return false;
+        if (!_kittyStates.TryGetValue(session.Id, out var kitty)) return false;
+
+        int  key       = (int)msg.wParam;
+        uint character = MapVirtualKey((uint)key, MAPVK_VK_TO_CHAR);
+
+        var sequence = KittyKeyEncoder.Encode(
+            flags:        kitty.ActiveFlags,
+            virtualKey:   key,
+            unshifted:    (character & DeadKey) != 0 ? '\0' : (char)character,
+            extended:     ((long)msg.lParam & (1L << 24)) != 0,
+            ctrlDown:     IsDown(TerminalShortcuts.VkControl),
+            shiftDown:    IsDown(TerminalShortcuts.VkShift),
+            leftAltDown:  IsDown(TerminalShortcuts.VkLeftAlt),
+            rightAltDown: IsDown(TerminalShortcuts.VkRightAlt),
+            ctrlAltTypesText: IsDown(TerminalShortcuts.VkControl)
+                              && IsDown(TerminalShortcuts.VkAlt)
+                              && TypesText(msg));
+
+        if (sequence is null) return false;
+
+        pty.WriteToTerm(sequence);
+        return true;
     }
 
     // ── Maximize bounds ──────────────────────────────────────────────────
